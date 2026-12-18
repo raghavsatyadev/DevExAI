@@ -80,8 +80,9 @@ def _read(folder: Path, name: str) -> tuple[dict[str, str], str] | None:
 def _page(title: str, body: str) -> str:
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(title)} - DevExAI</title>'
-            f'<style>{CSS}{BLOG_CSS}</style></head><body><header><a class="brand" href="/blog"><span class="mark" '
-            f'aria-hidden="true"></span>DevExAI blog</a><span class="grow"></span><nav><a href="/blog">All posts</a>'
+            f'<link rel="icon" href="/favicon.ico"><link rel="icon" type="image/png" href="/assets/logo.png">'
+            f'<style>{CSS}{BLOG_CSS}</style></head><body><header><a class="brand" href="/blog">'
+            f'<img class="mark" src="/assets/logo.png" alt="" width="30" height="30">DevExAI blog</a><span class="grow"></span><nav><a href="/blog">All posts</a>'
             f'<a href="/get">Get DevExAI</a><a href="/">Dashboard</a></nav></header><main>{body}</main>'
             f'<script>{SCRIPT}</script></body></html>')
 

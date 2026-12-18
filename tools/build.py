@@ -32,7 +32,7 @@ a = Analysis([{entry!r}], pathex=[{src!r}],
              + collect_submodules("slack_sdk"),  # imported lazily
              # the dashboard hands out at /get: the developer builds (user/) and devexai.pyz, made from the
              # developer command's source (devexai_cli_src/)
-             datas=[({settings!r}, "."), ({icon!r}, "assets/logo"), ({cli!r}, "devexai_cli_src"), *{user!r}])
+             datas=[({settings!r}, "."), ({icon!r}, "assets/logo"), ({logo_png!r}, "assets/logo"), ({cli!r}, "devexai_cli_src"), *{user!r}])
 pyz = PYZ(a.pure)
 console = EXE(pyz, a.scripts, [], exclude_binaries=True, name="devexai", console=True, icon={icon!r})
 programs = [console]
@@ -58,6 +58,7 @@ def main() -> None:
     spec.write_text(SPEC.format(entry=str(ROOT / "tools" / "entry.py"), src=str(ROOT / "src"),
                                 settings=str(ROOT / "settings.example.toml"),
                                 icon=str(ROOT / "assets" / "logo" / "devexai.ico"),
+                                logo_png=str(ROOT / "assets" / "logo" / "devexai-logo-256.png"),
                                 cli=str(ROOT / "src" / "devexai_cli"), user=user_files()), encoding="utf-8")
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
                     "--distpath", str(dist), "--workpath", str(work), str(spec)], check=True, cwd=ROOT)

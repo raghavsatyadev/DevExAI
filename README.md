@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo/devexai-logo-256.png" alt="DevExAI" width="96">
+</p>
+
 # DevExAI: the company's AI toolsmith
 
 Anyone at the company can share an idea in team chat. DevExAI checks that the idea is safe, studies

@@ -74,7 +74,7 @@ header{position:sticky;top:0;z-index:5;display:flex;gap:6px;align-items:center;f
 padding:10px 20px;background:var(--surface-container);border-radius:0 0 28px 28px}
 header .brand{display:flex;align-items:center;gap:10px;margin-right:14px;font-size:18px;font-weight:700;
 color:var(--on-surface);text-decoration:none}
-header .mark{width:30px;height:30px;background:var(--primary);clip-path:var(--cookie)}
+header .mark{width:30px;height:30px;display:block;border-radius:7px}
 header nav{display:flex;gap:4px;flex-wrap:wrap}
 header nav a,header .who a{color:var(--on-surface-variant);text-decoration:none;font-weight:600;
 padding:8px 16px;border-radius:999px;transition:background var(--fast-effects),color var(--fast-effects)}

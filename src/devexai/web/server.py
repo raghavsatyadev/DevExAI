@@ -21,6 +21,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from .. import home
 from ..chat import Event
 from ..chat.slack_ids import unmention
 from ..config import WebSettings
@@ -40,7 +41,7 @@ MAX_BODY = 64 * 1024
 ACTIONS = {"approve", "deny", "suggest", "built", "publish", "stop", "assign"}
 LOOPBACK_NAMES = ("127.0.0.1", "localhost", "[::1]")
 _SECURITY_HEADERS = {
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
+    "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; "
                                "frame-ancestors 'none'; base-uri 'none'",
     "X-Content-Type-Options": "nosniff",
     # not "no-referrer": that makes browsers send "Origin: null" on form posts, which the origin check refuses
@@ -246,6 +247,13 @@ class _Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         query = dict(urllib.parse.parse_qsl(url.query))
         bot = self.server.bot
+        if url.path in ("/assets/logo.png", "/favicon.ico"):
+            asset = "assets/logo/devexai-logo-256.png" if url.path.endswith(".png") else "assets/logo/devexai.ico"
+            ctype = "image/png" if url.path.endswith(".png") else "image/x-icon"
+            path = home.bundled(asset)
+            if not path.is_file():
+                return self._send(HTTPStatus.NOT_FOUND)
+            return self._send_bytes(HTTPStatus.OK, path.read_bytes(), ctype, {"Cache-Control": "public, max-age=86400"})
         if url.path == "/setup":
             token = self.server.setup_token
             if not token:

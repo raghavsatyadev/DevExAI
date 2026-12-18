@@ -62,8 +62,9 @@ def layout(title: str, body: str, *, user: str, is_admin: bool, csrf: str, flash
     me = " aria-current=page" if title == "Account" else ""
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{e(title)} - DevExAI</title>
+<link rel="icon" href="/favicon.ico"><link rel="icon" type="image/png" href="/assets/logo.png">
 <style>{CSS}</style></head><body><header>
-<a class="brand" href="/"><span class="mark" aria-hidden="true"></span>DevExAI</a><nav>{nav}</nav>
+<a class="brand" href="/"><img class="mark" src="/assets/logo.png" alt="" width="30" height="30">DevExAI</a><nav>{nav}</nav>
 <span class="grow"></span><span class="who">Signed in as <a href="/account"{me}>{e(user)}{" (admin)" if is_admin else ""}</a></span>
 <form method="post" action="/logout">{_hidden(csrf)}<button class="text">Sign out</button></form>
 </header><main>{note}{body}</main></body></html>"""
@@ -257,6 +258,7 @@ def bare_page(title: str, body: str) -> str:
     """A page without the signed-in header: sign-in, setup and errors."""
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1"><title>{e(title)} - DevExAI</title>'
+            f'<link rel="icon" href="/favicon.ico"><link rel="icon" type="image/png" href="/assets/logo.png">'
             f'<style>{CSS}</style></head><body class="bare"><div class="hero" aria-hidden="true"></div>'
             f'<main>{body}</main></body></html>')
 
