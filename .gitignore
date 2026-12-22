@@ -29,3 +29,16 @@ data/
 # Packaging output
 /dist/
 /build/
+# >>> agent-workflow project kit (scripts/link-project.sh) >>>
+/AGENTS.md
+/CLAUDE.md
+/GEMINI.md
+/.agents/
+/.claude/
+/.gemini/
+/tmp/
+# <<< agent-workflow project kit <<<
+# The deck is tracked: keep it visible although the kit block above ignores /.claude/
+!/.claude/
+/.claude/*
+!/.claude/deck/
