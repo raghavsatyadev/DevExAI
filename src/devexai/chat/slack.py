@@ -45,12 +45,15 @@ def plain_text(text: str, bot_user: str | None = None) -> str:
 
 
 def _chunks(text: str, size: int = _SECTION) -> list[str]:
-    """Split at the last line break (else space) before the limit, so no word is cut in two."""
+    """Split at the last line break (else space) before the limit, so no word or HTML entity is cut in two."""
     out = []
     while len(text) > size:
         cut = text.rfind("\n", 0, size)
         cut = cut if cut > 0 else text.rfind(" ", 0, size)
         cut = cut if cut > 0 else size
+        amp = text.rfind("&", max(0, cut - 10), cut)
+        if amp > 0 and ";" not in text[amp:cut]:
+            cut = amp
         out.append(text[:cut])
         text = text[cut:].lstrip("\n ")
     return [*out, text] if text else out
@@ -68,13 +71,16 @@ def blocks_for(text: str, buttons: tuple[Button, ...]) -> list[dict] | None:
 
 
 class SlackChat:
-    def __init__(self, bot_token: str, app_token: str, store, *, web=None):
+    def __init__(self, bot_token: str, app_token: str, store, *, web=None, ideas_channel: str | None = None):
         if web is None:
             from slack_sdk import WebClient
+            from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
 
             web = WebClient(token=bot_token)
+            web.retry_handlers.append(RateLimitErrorRetryHandler(max_retry_count=3))
         self.web = web
         self.app_token = app_token
+        self.ideas_channel = ideas_channel
         self.ids = SlackIds(web, store)
         self.bot_user: str | None = None
         self._handler: Handler | None = None
@@ -107,13 +113,24 @@ class SlackChat:
         return True
 
     def delete_thread(self, ref: str) -> int:
-        """Delete the bot's own posts in a thread (Slack lets a bot delete only its own). Returns how many."""
+        """Delete the bot's own posts in a thread (Slack lets a bot delete only its own). Returns how many.
+        Note: DMs sent to maintainers live in separate DM channels and are not part of the idea thread.
+        """
         m = _REF.fullmatch(ref or "")
         if not m:
             return 0
         cid, ts = m.groups()
         me = self.bot_user or self.web.auth_test()["user_id"]
-        msgs = self.web.conversations_replies(channel=cid, ts=ts, limit=1000).get("messages", [])
+        msgs, cursor = [], None
+        while True:
+            kw = {"channel": cid, "ts": ts, "limit": 1000}
+            if cursor:
+                kw["cursor"] = cursor
+            resp = self.web.conversations_replies(**kw)
+            msgs.extend(resp.get("messages", []))
+            cursor = (resp.get("response_metadata") or {}).get("next_cursor")
+            if not cursor:
+                break
         mine = [x["ts"] for x in msgs if x.get("user") == me]
         for t in sorted(mine, key=lambda t: t == ts):  # replies first: the parent last
             self.web.chat_delete(channel=cid, ts=t)
@@ -126,7 +143,9 @@ class SlackChat:
             return ref
         from slack_sdk.webhook import WebhookClient
 
-        WebhookClient(url).send(text=text, blocks=blocks, response_type="ephemeral")
+        resp = WebhookClient(url).send(text=text, blocks=blocks, response_type="ephemeral")
+        if getattr(resp, "status_code", 200) >= 400:
+            log.warning("slack: webhook reply failed with status %s", resp.status_code)
         return ref
 
     def mention(self, user: str) -> str:
@@ -174,12 +193,44 @@ class SlackChat:
     def _deliver(self, kind: str, payload: dict) -> None:
         try:
             event = self.to_event(kind, payload)
-            if event and _BLANK.search(event.text):  # a button that needs words from the user
+            if kind == "interactive" and event and _BLANK.search(event.text):  # a button that needs words from the user
                 self.post(event.channel, f"Type it with your words: `{event.text}`", thread=event.thread)
             elif event and self._handler:
                 self._handler(event)
         except Exception:
             log.exception("slack: could not handle a %s envelope", kind)
+            self._reply_error(kind, payload)
+
+    def _reply_error(self, kind: str, payload: dict) -> None:
+        msg = "I could not read that, please send it again."
+        try:
+            if kind == "events_api":
+                ev = payload.get("event") or {}
+                if ev.get("type") != "message" or ev.get("bot_id") or ev.get("user") == self.bot_user:
+                    return
+                cid = ev.get("channel")
+                if not cid:
+                    return
+                is_dm = ev.get("channel_type") == "im" or cid.startswith("D")
+                ideas = self.ids.store.meta.get("cfg:ideas_channel") or self.ideas_channel
+                if not is_dm and not (ideas and self.ids.channel_name(cid).lower() == ideas.lower()):
+                    return
+                ts = ev.get("thread_ts") or ev.get("ts")
+                self.post(cid, msg, thread=f"{cid}:{ts}" if ts else None)
+            elif kind == "slash_commands":
+                url = payload.get("response_url")
+                if url:
+                    from slack_sdk.webhook import WebhookClient
+
+                    WebhookClient(url).send(text=msg, response_type="ephemeral")
+            elif kind == "interactive":
+                cid = (payload.get("channel") or {}).get("id")
+                m = payload.get("message") or {}
+                ts = m.get("thread_ts") or m.get("ts")
+                if cid:
+                    self.post(cid, msg, thread=f"{cid}:{ts}" if ts else None)
+        except Exception:
+            log.debug("slack: could not send fallback error reply for %s", kind, exc_info=True)
 
     def _once(self, key: str | None) -> bool:
         if not key:

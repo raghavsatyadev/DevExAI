@@ -25,17 +25,42 @@ class Page:
     truncated: bool = False
 
 
-def find_links(text: str, limit: int) -> list[str]:
+def all_links(text: str) -> list[str]:
     seen: list[str] = []
     for match in _URL.finditer(text):
         url = match.group(0).rstrip(".,;:!?)]}>")
         if url not in seen:
             seen.append(url)
-    return seen[:limit]
+    return seen
+
+
+def find_links(text: str, limit: int) -> list[str]:
+    return all_links(text)[:limit]
 
 
 def _worker_env() -> dict[str, str]:
     return {k: os.environ[k] for k in _ENV_KEEP if k in os.environ}
+
+
+def _parse_worker_output(raw: str | bytes | None) -> dict[str, Page]:
+    if not raw:
+        return {}
+    text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
+    found: dict[str, Page] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        items = obj.get("pages", []) if isinstance(obj, dict) and "pages" in obj else [obj]
+        for p in items:
+            if isinstance(p, dict) and "url" in p and "ok" in p:
+                found[p["url"]] = Page(p["url"], p["ok"], p.get("text", ""), p.get("error", ""),
+                                       p.get("truncated", False))
+    return found
 
 
 def fetch_pages(urls: list[str], settings: FetchSettings) -> list[Page]:
@@ -48,19 +73,17 @@ def fetch_pages(urls: list[str], settings: FetchSettings) -> list[Page]:
     overall = settings.timeout_seconds * len(urls) * 3 + 10  # connect + redirects + read, per link
     # a packaged build has no python -m; the exe runs the worker itself (see __main__.py)
     cmd = worker_command("devexai.gate.fetch_worker", "--fetch-worker")
+    fallback = "fetch worker failed"
     try:
         proc = subprocess.run(
             cmd,
             input=json.dumps(job), capture_output=True, env=_worker_env(),
             encoding="utf-8", errors="replace", timeout=overall, creationflags=NO_WINDOW,
         )
-        pages = json.loads(proc.stdout)["pages"]
-    except subprocess.TimeoutExpired:
-        return [Page(u, False, error="fetch timed out") for u in urls]
-    except (json.JSONDecodeError, KeyError, OSError):
-        err = "fetch worker failed"
-        return [Page(u, False, error=err) for u in urls]
-    return [
-        Page(p["url"], p["ok"], p.get("text", ""), p.get("error", ""), p.get("truncated", False))
-        for p in pages
-    ]
+        got = _parse_worker_output(proc.stdout)
+    except subprocess.TimeoutExpired as e:
+        got = _parse_worker_output(e.stdout)
+        fallback = "fetch timed out"
+    except OSError:
+        got = {}
+    return [got.get(u, Page(u, False, error=fallback)) for u in urls]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 import re
 import shutil
@@ -36,7 +37,15 @@ def slack_tokens() -> tuple[str, str]:
 def switch_chat(bot: Bot, new: ChatAdapter) -> None:
     """Connect the new platform first, then retire the old one; the main loop then runs the new one."""
     if hasattr(new, "start"):
-        new.start(bot.handle)
+        try:
+            new.start(bot.handle)
+        except Exception:
+            if hasattr(new, "stop"):
+                try:
+                    new.stop()
+                except Exception:
+                    logging.debug("stopping failed chat adapter failed", exc_info=True)
+            raise
     old, bot.chat = bot.chat, new
     if hasattr(old, "stop"):
         old.stop()
@@ -61,7 +70,7 @@ def make_chat(settings: Settings, store: Store, adapter: str | None = None) -> C
         bot_token, app_token = slack_tokens()
         if not bot_token or not app_token:
             raise ValueError("Slack needs SLACK_BOT_TOKEN and SLACK_APP_TOKEN in .env (see the Slack page)")
-        return SlackChat(bot_token, app_token, store)
+        return SlackChat(bot_token, app_token, store, ideas_channel=settings.ideas_channel)
     raise ValueError(f"unknown [chat] adapter {settings.chat_adapter!r}")
 
 
@@ -123,7 +132,8 @@ def run(settings_path: Path, env_path: Path = Path(".env"), *, adapter: str | No
                                                  recordings=settings.llm.recordings or "llm-replies"))
     log_path = settings.db_path.with_suffix(".log")
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    logging.basicConfig(filename=log_path, level=logging.INFO, encoding="utf-8",
+    log_handler = RotatingFileHandler(log_path, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8")
+    logging.basicConfig(handlers=[log_handler], level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     store = Store(settings.db_path)
@@ -138,17 +148,24 @@ def run(settings_path: Path, env_path: Path = Path(".env"), *, adapter: str | No
     settings = with_overrides(settings, store.meta)
     if tray and (adapter or settings.chat_adapter) == "console":
         adapter = "none"  # nobody can type into a console that is not there
+    target_adapter = adapter or settings.chat_adapter
     notices = startup_notices(settings)
     bot = Bot(settings, store, make_chat(settings, store, "none"), make_provider(settings.llm))
+    chat_connected = False
     try:
-        switch_chat(bot, make_chat(settings, store, adapter))
+        switch_chat(bot, make_chat(settings, store, target_adapter))
+        chat_connected = True
     except Exception as e:  # bad tokens, Slack down: keep the dashboard up so the admin can fix it
         logging.exception("chat platform not started")
-        notices.append(f"Chat not connected: {e}. Fix it on the Slack page in the dashboard.")
+        notices.append(f"Chat not connected: {e}. Retrying in the background, or fix it on the Slack page.")
     bot.pipeline.start()
-    bot.resume()
+    resumed = threading.Event()
+    if chat_connected or target_adapter != "slack":
+        bot.resume()
+        resumed.set()
 
     stop = threading.Event()
+    retry_lock = threading.Lock()
 
     def ticker() -> None:
         while not stop.wait(TICK_SECONDS):
@@ -197,7 +214,58 @@ def run(settings_path: Path, env_path: Path = Path(".env"), *, adapter: str | No
         if web and text not in web.notices:
             web.notices.append(text)
 
-    start_checks(settings.update, stop, update_ready)
+    resume_lock = threading.Lock()
+
+    def resume_once() -> None:
+        with resume_lock:  # a manual Connect and the startup retry can get here together
+            if resumed.is_set():
+                return
+            resumed.set()
+        bot.resume()
+
+    updates_started = threading.Event()
+
+    def ensure_updates() -> None:
+        if not updates_started.is_set() and settings.update.url and settings.update.licence:
+            updates_started.set()
+            start_checks(settings.update, stop, update_ready)
+
+    ensure_updates()
+    if web:
+        web.on_licence_saved = ensure_updates
+        web.on_chat_connected = resume_once
+
+    if not chat_connected and target_adapter == "slack":
+        from .chat.slack import SlackChat
+
+        def retry_slack() -> None:
+            delay = 5.0
+            while not stop.wait(delay):
+                if isinstance(bot.chat, SlackChat):
+                    return
+                if store.meta.get("cfg:chat_adapter") == "none":
+                    resume_once()
+                    return
+                lock = web.chat_lock if web else retry_lock
+                with lock:
+                    if isinstance(bot.chat, SlackChat):
+                        return
+                    if store.meta.get("cfg:chat_adapter") == "none":
+                        resume_once()
+                        return
+                    try:
+                        switch_chat(bot, make_chat(bot.settings, store, "slack"))
+                    except Exception:
+                        logging.warning("slack reconnect attempt failed; retrying in %.0fs", min(delay * 2, 60.0))
+                        delay = min(delay * 2, 60.0)
+                        continue
+                if web:
+                    web.notices[:] = [n for n in web.notices if not n.startswith("Chat not connected")]
+                resume_once()
+                logging.info("slack connected after startup retry")
+                return
+
+        threading.Thread(target=retry_slack, name="devexai-slack-retry", daemon=True).start()
     try:
         while True:  # the dashboard can switch platforms (e.g. console -> Slack) while we run
             current = bot.chat

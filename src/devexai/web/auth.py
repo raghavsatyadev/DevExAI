@@ -75,16 +75,18 @@ class Throttle:
     def _recent(self, key: str, now: float) -> list[float]:
         return [t for t in self._fails.get(key, ()) if now - t < LOCK_SECONDS]
 
-    def blocked(self, address: str, email: str) -> bool:
+    def blocked(self, address: str, email: str, *, address_limit: bool = True) -> bool:
         now = time.time()
         with self._lock:
-            return (len(self._recent(f"{address}|{email}", now)) >= MAX_FAILURES
-                    or len(self._recent(address, now)) >= MAX_ADDRESS_FAILURES)
+            if len(self._recent(f"{address}|{email}", now)) >= MAX_FAILURES:
+                return True
+            return address_limit and len(self._recent(address, now)) >= MAX_ADDRESS_FAILURES
 
-    def failed(self, address: str, email: str) -> None:
+    def failed(self, address: str, email: str, *, address_limit: bool = True) -> None:
         now = time.time()
+        keys = (address, f"{address}|{email}") if address_limit else (f"{address}|{email}",)
         with self._lock:
-            for key in (address, f"{address}|{email}"):
+            for key in keys:
                 self._fails[key] = self._recent(key, now) + [now]
 
     def succeeded(self, address: str, email: str) -> None:

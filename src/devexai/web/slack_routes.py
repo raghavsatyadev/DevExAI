@@ -42,7 +42,7 @@ def _switch(h: _Handler, adapter: str) -> None:
     bot = h.server.bot
     with h.server.chat_lock:
         switch_chat(bot, make_chat(bot.settings, bot.store, adapter))
-    bot.store.meta.set("cfg:chat_adapter", adapter)
+        bot.store.meta.set("cfg:chat_adapter", adapter)
     h.server.notices[:] = [n for n in h.server.notices if not n.startswith("Chat not connected")]
 
 
@@ -80,17 +80,22 @@ def _do(h: _Handler, me: Person, op: str, form: dict[str, str]) -> str:
             return "That does not look like a licence key."
         save_env(server.env_path, {"DEVEXAI_LICENCE_KEY": value})
         bot.store.audit.add(None, me.name, "licence", "set")
+        if callable(server.on_licence_saved):
+            server.on_licence_saved()
         return "Licence key saved."
     if op == "test":
         server.slack_checks = check_slack(_env("SLACK_BOT_TOKEN"), _env("SLACK_APP_TOKEN"), bot.settings.ideas_channel,
                                           bot.settings.public_channel, bot.store.people.list())
         bad = sum(not c.ok for c in server.slack_checks)
-        return "Everything checks out." if not bad else f"{bad} thing(s) to fix, listed below."
+        word = "thing" if bad == 1 else "things"
+        return "Everything checks out." if not bad else f"{bad} {word} to fix, listed below."
     if op in ("connect", "disconnect"):
         try:
             _switch(h, "slack" if op == "connect" else "none")
         except Exception as e:  # Slack's error codes (invalid_auth...) carry no secrets
             return f"Could not connect to Slack: {e}. Try Test connection to see what is wrong."
+        if callable(server.on_chat_connected):
+            server.on_chat_connected()
         bot.store.audit.add(None, me.name, f"slack:{op}", "")
         return "Connected to Slack." if op == "connect" else "Disconnected. The bot now runs without a chat platform."
     return "Unknown change."

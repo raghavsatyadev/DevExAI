@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from ..stages import TERMINAL
 from ..store.people import MIN_PASSWORD, PeopleError, clean_topics
-from . import people_pages
+from . import pages, people_pages
 
 if TYPE_CHECKING:
     from ..store import Person
@@ -88,12 +88,20 @@ def people_post(h: _Handler, sess: Session, me: Person, form: dict[str, str]) ->
             if op == "deactivate":
                 sessions.end_user(name)
                 moved = bot.hand_over(name, me.name)
-                left = sum(1 for i in bot.store.ideas.list(100_000) if i.maintainer == name and i.stage not in TERMINAL)
-                said += f" {moved} open idea(s) handed to others." + (
+                left = sum(1 for i in bot.store.ideas.all() if i.maintainer == name and i.stage not in TERMINAL)
+                idea_word = "idea" if moved == 1 else "ideas"
+                said += f" {moved} open {idea_word} handed to others." + (
                     f" {left} could not move: there is no other maintainer." if left else "")
         else:
             raise PeopleError("Unknown change.")
     except PeopleError as e:
+        if op == "add":
+            fv = {"name": name, "email": form.get("email", "").strip(),
+                  "topics": form.get("topics", "").strip(), "role": form.get("role", "maintainer")}
+            body = people_pages.people_page(people.list(include_inactive=True), bot.store.ideas.all(),
+                                            csrf=sess.csrf, me=me.name, form_values=fv, error=str(e))
+            return h._send(HTTPStatus.BAD_REQUEST, pages.layout(
+                "People", body, user=me.name, is_admin=me.is_admin, csrf=sess.csrf, notices=h.server.notices))
         sessions.flash(sess, str(e))
         return h._redirect("/people")
     bot.store.audit.add(None, me.name, f"people:{op}", name)

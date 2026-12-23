@@ -13,7 +13,7 @@ from ..llm import LLMProvider
 from ..stages import LABELS, TERMINAL, Stage
 from ..store import Idea, Store
 from . import building, commands
-from .pipeline import BUILD, GATE, PLAN, Job, Pipeline
+from .pipeline import BUILD, GATE, PLAN, Job, Pipeline, stage_buttons
 from .routing import Router
 
 log = logging.getLogger(__name__)
@@ -39,11 +39,23 @@ class Bot:
         try:
             commands.dispatch(self, event)
         except Exception:
-            log.exception("failed to handle %r", event)
+            log.exception("failed to handle event from %s in %s (thread=%s)",
+                          event.user, event.channel, event.thread)
             self.reply(event, "Sorry, something went wrong handling that. The error is in the bot's log.")
 
-    def reply(self, event: Event, text: str, buttons: tuple[Button, ...] = ()) -> None:
-        self.chat.post(event.channel, text, thread=event.thread, buttons=buttons)
+    def reply(self, event: Event, text: str, buttons: tuple[Button, ...] = ()) -> str | None:
+        try:
+            return self.chat.post(event.channel, text, thread=event.thread, buttons=buttons)
+        except Exception:
+            log.exception("could not reply to %s in %s", event.user, event.channel)
+            return None
+
+    def post_public(self, text: str) -> str | None:
+        try:
+            return self.chat.post(self.settings.public_channel, text)
+        except Exception:
+            log.exception("could not post announcement to %s", self.settings.public_channel)
+            return None
 
     # ideas
     def submit_idea(self, event: Event, text: str) -> Idea:
@@ -53,13 +65,18 @@ class Bot:
             return same
         idea = self.store.ideas.create(event.user, text, event.channel)
         self.store.audit.add(idea.id, event.user, "submitted", text[:500])
-        ref = self.chat.post(
-            self.settings.ideas_channel,
-            # The idea text is not repeated here: it has not passed the safety gate yet.
-            f"*Idea #{idea.id}* from {self.chat.mention(event.user)} received. Your tracking number "
-            f"is #{idea.id}. Every update goes in this thread.",
-        )
-        idea = self.store.ideas.update(idea.id, thread_ref=ref)
+        try:
+            ref = self.chat.post(
+                self.settings.ideas_channel,
+                # The idea text is not repeated here: it has not passed the safety gate yet.
+                f"*Idea #{idea.id}* from {self.chat.mention(event.user)} received. Your tracking number "
+                f"is #{idea.id}. Every update goes in this thread.",
+            )
+        except Exception:
+            log.exception("could not post initial message for idea #%d", idea.id)
+            ref = None
+        if ref:
+            idea = self.store.ideas.update(idea.id, thread_ref=ref)
         if event.is_dm:
             self.reply(event, f"Got it: idea #{idea.id}. Updates go in its thread in {self.settings.ideas_channel}.")
         self.pipeline.submit(Job(GATE, idea.id))
@@ -69,16 +86,26 @@ class Bot:
         """An open or published idea with the same words (case, spacing and punctuation aside)."""
         if not (key := _words(text)):
             return None
-        return next((i for i in self.store.ideas.list(1000)
+        return next((i for i in self.store.ideas.all()
                      if (i.stage not in TERMINAL or i.stage is Stage.PUBLISHED) and _words(i.text) == key), None)
 
-    def say(self, idea: Idea, text: str, buttons: tuple[Button, ...] = ()) -> None:
-        self.chat.post(self.settings.ideas_channel, text, thread=idea.thread_ref, buttons=buttons)
+    def say(self, idea: Idea, text: str, buttons: tuple[Button, ...] = ()) -> str | None:
+        try:
+            ref = self.chat.post(self.settings.ideas_channel, text, thread=idea.thread_ref, buttons=buttons)
+        except Exception:
+            log.exception("could not post update for idea #%d", idea.id)
+            return None
+        if not idea.thread_ref and ref:
+            try:
+                self.store.ideas.update(idea.id, thread_ref=ref)
+            except Exception:
+                log.exception("could not save thread_ref for idea #%d", idea.id)
+        return ref
 
     def move(self, idea: Idea, dst: Stage, text: str = "", *, actor: str = "bot",
-             buttons: tuple[Button, ...] = ()) -> Idea:
-        """Change stage (only if nobody else moved it first) and tell poster and maintainer."""
-        idea = self.store.ideas.move(idea.id, dst, expect=idea.stage)
+             buttons: tuple[Button, ...] = (), **fields) -> Idea:
+        """Change stage (and any fields) atomically, then tell poster and maintainer."""
+        idea = self.store.ideas.move(idea.id, dst, expect=idea.stage, **fields)
         self.announce(idea, text, actor=actor, buttons=buttons)
         return idea
 
@@ -114,19 +141,20 @@ class Bot:
     def hand_over(self, name: str, actor: str) -> int:
         """Give a departing maintainer's open ideas to others. Returns how many moved."""
         moved = 0
-        for idea in self.store.ideas.list(100_000):
+        for idea in self.store.ideas.all():
             if idea.maintainer != name or idea.stage in TERMINAL:
                 continue
             new = self.router.pick(idea.topic, exclude=name)
             if new == name:
                 continue  # nobody else left; the admin is told on the People page
-            self.store.ideas.update(idea.id, maintainer=new)
+            updated = self.store.ideas.update(idea.id, maintainer=new)
             if idea.waiting_since:  # the new maintainer gets a full timeout, as with /devex-assign
                 self.store.ideas.reset_wait(idea.id)
             self.store.audit.add(idea.id, actor, "reassigned", f"{name} -> {new}")
-            self.say(idea, f"{self.chat.mention(new)} now looks after {idea.label} ({LABELS[idea.stage]}).")
-            self.tell_maintainer(self.store.ideas.get(idea.id), f"You now look after this, handed over from {name}. "
-                                 f"Use `/devex-status {idea.id}` to see where it is.")
+            self.say(updated, f"{self.chat.mention(new)} now looks after {idea.label} ({LABELS[idea.stage]}).")
+            self.tell_maintainer(updated, f"You now look after this, handed over from {name}. "
+                                 f"Use `/devex-status {idea.id}` to see where it is.",
+                                 buttons=stage_buttons(updated))
             moved += 1
         return moved
 
@@ -140,7 +168,9 @@ class Bot:
         clean = getattr(self.chat, "delete_thread", None)
         if clean and idea.thread_ref:
             try:
-                removed = f" Removed {clean(idea.thread_ref)} bot message(s) from chat."
+                count = clean(idea.thread_ref)
+                word = "message" if count == 1 else "messages"
+                removed = f" Removed {count} bot {word} from chat."
             except Exception as e:  # the record goes anyway; chat can be tidied by hand
                 log.exception("could not delete the chat thread of %s", idea.label)
                 removed = f" Chat messages were not removed ({e})."
@@ -153,41 +183,49 @@ class Bot:
         idea = self.store.ideas.get(idea_id)
         if idea.stage in TERMINAL:
             return
-        idea = self.store.ideas.update(idea_id, stop_reason=reason)
-        self.move(idea, Stage.STOPPED, f"Stopped: {reason}. A maintainer can ask the poster to resubmit.")
+        self.move(idea, Stage.STOPPED, f"Stopped: {reason}. A maintainer can ask the poster to resubmit.",
+                  stop_reason=reason)
 
     # background duties
     def tick(self, now: datetime | None = None) -> None:
         """Reassign ideas whose maintainer has been silent past the timeout."""
         now = now or datetime.now(UTC)
         for idea in self.store.ideas.waiting_on_maintainer():
-            if not self.router.overdue(idea.waiting_since, now):
-                continue
-            old = idea.maintainer
-            new = self.router.pick(idea.topic, exclude=old)
-            self.store.ideas.reset_wait(idea.id)
-            hours = f"{self.settings.maintainer_timeout_hours:g}h"
-            if new == old:
-                if not self.tell_maintainer(idea, f"Reminder: this has waited {hours} for you."):
-                    self.say(idea, f"Reminder {self.chat.mention(old)}: {idea.label} has waited {hours} for you "
-                                   f"({LABELS[idea.stage]}).")
-                continue
-            self.store.ideas.update(idea.id, maintainer=new)
-            self.store.audit.add(idea.id, "bot", "reassigned", f"{old} -> {new}")
-            self.say(idea, f"{self.chat.mention(old or 'nobody')} has not answered in {hours}, so "
-                           f"{self.chat.mention(new)} now looks after {idea.label} ({LABELS[idea.stage]}).")
-            self.tell_maintainer(self.store.ideas.get(idea.id), f"You now look after this; {old or 'nobody'} "
-                                 f"did not answer in {hours}. Use `/devex-status {idea.id}` to see where it is.")
+            try:
+                if not self.router.overdue(idea.waiting_since, now):
+                    continue
+                old = idea.maintainer
+                new = self.router.pick(idea.topic, exclude=old)
+                self.store.ideas.reset_wait(idea.id)
+                hours = f"{self.settings.maintainer_timeout_hours:g}h"
+                if new == old:
+                    if not self.tell_maintainer(idea, f"Reminder: this has waited {hours} for you.",
+                                                buttons=stage_buttons(idea)):
+                        self.say(idea, f"Reminder {self.chat.mention(old)}: {idea.label} has waited {hours} for you "
+                                       f"({LABELS[idea.stage]}).", buttons=stage_buttons(idea))
+                    continue
+                updated = self.store.ideas.update(idea.id, maintainer=new)
+                self.store.audit.add(idea.id, "bot", "reassigned", f"{old} -> {new}")
+                self.say(updated, f"{self.chat.mention(old or 'nobody')} has not answered in {hours}, so "
+                                  f"{self.chat.mention(new)} now looks after {idea.label} ({LABELS[idea.stage]}).")
+                self.tell_maintainer(updated, f"You now look after this; {old or 'nobody'} "
+                                     f"did not answer in {hours}. Use `/devex-status {idea.id}` to see where it is.",
+                                     buttons=stage_buttons(updated))
+            except Exception:
+                log.exception("tick failed for idea #%d", idea.id)
 
     def resume(self) -> None:
         """After a restart, re-queue ideas that were mid-way through an AI step."""
-        for idea in reversed(self.store.ideas.list(1000)):
+        for idea in reversed(self.store.ideas.all()):
             if idea.stage in (Stage.RECEIVED, Stage.SAFETY_CHECK):
                 self.pipeline.submit(Job(GATE, idea.id))
             elif idea.stage is Stage.RESEARCHING:
                 self.pipeline.submit(Job(PLAN, idea.id))
-            elif idea.stage is Stage.BUILDING and (idea.build or {}).get("pending") and building.by_bot(self):
-                self.pipeline.submit(Job(BUILD, idea.id))
+            elif idea.stage is Stage.BUILDING and (idea.build or {}).get("pending"):
+                if building.by_bot(self):
+                    self.pipeline.submit(Job(BUILD, idea.id))
+                else:
+                    self.store.ideas.update(idea.id, build={**(idea.build or {}), "pending": False})
 
 
 def _words(text: str) -> str:

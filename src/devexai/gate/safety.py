@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from ..config import Settings
 from ..llm import LLMError, LLMProvider
 from ..llm.quoting import Quoter
-from .fetch import Page, fetch_pages, find_links
+from .fetch import Page, all_links, fetch_pages, find_links
 
 if TYPE_CHECKING:
     from ..store.repos import Idea
@@ -47,14 +47,17 @@ class GateResult:
     injection_found: bool
     duplicate_of: int = 0  # an earlier idea asking for the same tool (0: none)
     pages: list[Page] = field(default_factory=list)
+    skipped_links: list[str] = field(default_factory=list)
 
     def record(self) -> dict[str, Any]:
         """What gets stored on the idea. Page text is kept so later steps use exactly what was checked."""
         return {
             "verdict": self.verdict, "reasons": self.reasons, "topic": self.topic,
             "title": self.title, "injection_found": self.injection_found,
-            "duplicate_of": self.duplicate_of, "links": [{"url": p.url, "ok": p.ok, "error": p.error, "text": p.text, "truncated": p.truncated}
+            "duplicate_of": self.duplicate_of,
+            "links": [{"url": p.url, "ok": p.ok, "error": p.error, "text": p.text, "truncated": p.truncated}
                       for p in self.pages],
+            "skipped_links": list(self.skipped_links),
         }
 
 
@@ -134,6 +137,14 @@ def checked_pages(gate: dict[str, Any] | None) -> list[Page]:
     ]
 
 
+def skipped_links(gate: dict[str, Any] | None) -> list[str]:
+    return [str(u) for u in (gate or {}).get("skipped_links", [])]
+
+
 def check_idea(llm: LLMProvider, settings: Settings, idea_text: str, earlier: list[Idea] = ()) -> GateResult:
-    pages = fetch_pages(find_links(idea_text, settings.fetch.max_links), settings.fetch)
-    return check_text(llm, settings, idea_text, pages, earlier)
+    found = all_links(idea_text)
+    limit = settings.fetch.max_links
+    pages = fetch_pages(found[:limit], settings.fetch)
+    res = check_text(llm, settings, idea_text, pages, earlier)
+    res.skipped_links = found[limit:]
+    return res

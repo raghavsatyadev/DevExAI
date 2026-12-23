@@ -222,12 +222,15 @@ It is one command, copied from the post:
 - `devexai install <tool> --global` for your whole computer
 - `devexai uninstall <tool>` removes it again
 
-Before changing anything, it shows exactly what it will add and asks first. It never runs the tool's
-code. The one setting it changes is the Claude Code status line, for a status-line tool: in a project
-it goes in `.claude/settings.local.json` (not shared with the team), with `--global` in your own
-`~/.claude/settings.json`. For any other setting it tells you what to add. It will not replace a file or
-a status line that is not part of the tool unless you ask, and removing a tool puts back what was there
-and keeps anything you changed yourself.
+Before changing anything, it shows every file and setting value it will add and asks first. It never runs
+the tool's code. When a tool ships assistant settings (`.claude/settings.json`,
+`.claude/settings.local.json`, `.gemini/settings.json`, `.codex/hooks.json`, or `.codex/config.toml`),
+`devexai install` backs up your existing file, runs a local AI safety check on the redacted diff
+(telling you whenever anything was redacted, and never sending your own values), asks you to type `yes`
+for any non-cosmetic setting even with `--yes`, and merges only the tool's keys while keeping your own
+values on any conflict (and preserving comments and formatting). For a status-line tool, `statusLine`
+goes in `.claude/settings.local.json` in a project or `~/.claude/settings.json` with `--global`.
+Removing a tool deletes only what it added and keeps any edits you made yourself.
 
 **Each computer needs DevExAI once.** The "Get DevExAI" page on the dashboard (linked from every post)
 hands it out, inside the company network only:

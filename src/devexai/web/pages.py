@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from html import escape
 from typing import Any
 
+from ..flow.pipeline import approve_token
 from ..plan.planner import FREE
 from ..stages import LABELS, TERMINAL, WAITING_ON_MAINTAINER, Stage
 from ..store import Idea, Project
@@ -82,7 +83,8 @@ def _age(ts: str | None, now: datetime) -> str:
     return f"{hours:.0f}h" if hours >= 1 else f"{hours * 60:.0f}m"
 
 
-def ideas_page(ideas: list[Idea], *, overdue, user: str, view: str) -> str:
+def ideas_page(ideas: list[Idea], *, overdue, user: str, view: str,
+               page: int = 1, total: int | None = None, per_page: int = 50) -> str:
     now = datetime.now(UTC)
     views = [("open", "Open"), ("mine", "Mine"), ("waiting", "Waiting on a maintainer"), ("all", "All")]
     filters = "".join(f'<a href="/?view={k}"{" aria-current=page" if k == view else ""}>{e(v)}</a>'
@@ -99,7 +101,13 @@ def ideas_page(ideas: list[Idea], *, overdue, user: str, view: str) -> str:
     table = ("<table><tr><th>#</th><th>Title</th><th>Stage</th><th>Poster</th><th>Maintainer</th>"
              "<th>Topic</th><th>Waiting</th><th>Updated (UTC)</th></tr>" + "".join(rows) + "</table>"
              if rows else empty("No ideas here", "Ideas posted in chat show up here."))
-    return f'<h1>Ideas</h1><nav class="filters">{filters}</nav>{table}'
+    pager = ""
+    if total is not None and total > per_page:
+        pages_count = (total + per_page - 1) // per_page
+        prev_link = f'<a href="/?view={e(view)}&page={page - 1}">&larr; Previous</a>' if page > 1 else ""
+        next_link = f'<a href="/?view={e(view)}&page={page + 1}">Next &rarr;</a>' if page < pages_count else ""
+        pager = f'<nav class="filters" aria-label="Pagination">{prev_link}<span class="muted">Page {page} of {pages_count} ({total} ideas)</span>{next_link}</nav>'
+    return f'<h1>Ideas</h1><nav class="filters">{filters}</nav>{table}{pager}'
 
 
 def maintainers_page(maintainers, ideas: list[Idea], *, overdue) -> str:
@@ -161,9 +169,13 @@ def _built(build: dict[str, Any] | None, folder: str = "") -> str:
     safe = "" if rev.get("safe", True) else         f'<p class="late">The reviewing AI found safety problems:</p>{_list(rev.get("safety_issues", []))}'
     files = "".join(f'<details><summary>{e(f["path"])}</summary><pre>{e(f["content"])}</pre></details>'
                     for f in build["files"])
+    rounds = build.get("rounds")
+    round_word = "round" if rounds == 1 else "rounds"
+    fix_err = (f'<p class="muted">Second pass to apply fixes failed: {e(build["fix_error"])}</p>'
+               if build.get("fix_error") else "")
     return (f'<p>{e(build.get("summary"))}</p>{safe}'
-            f'<p>Review by a second AI: <b>{e(rev.get("verdict"))}</b> after {e(build.get("rounds"))} round(s)</p>'
-            f'{_list(rev.get("findings", []))}'
+            f'<p>Review by a second AI: <b>{e(rev.get("verdict"))}</b> after {e(rounds)} {round_word}</p>'
+            f'{_list(rev.get("findings", []))}{fix_err}'
             f'<p class="late">The tests were written but not run yet (that needs a sandbox).</p>'
             f'<p>Install: {e(build.get("install"))}<br>Run the tests: <code>{e(build.get("test_command"))}</code></p>'
             + (f'<p class="muted">Files on the server: {e(folder)}</p>' if folder else "")
@@ -173,36 +185,53 @@ def _built(build: dict[str, Any] | None, folder: str = "") -> str:
 _TONE = {"deny": "danger", "stop": "danger", "suggest": "tonal"}
 
 
-def _form(csrf: str, idea_id: int, action: str, label: str, field: str = "", required: bool = False) -> str:
-    box = (f'<input type="text" name="text" placeholder="{e(field)}" aria-label="{e(field)}" maxlength="2000"'
-           f'{" required" if required else ""}>' if field else "<br>")
-    return (f'<form method="post" action="/action">{_hidden(csrf, action=action, idea=idea_id)}'
-            f'<b>{e(label)}</b>{box}<button class="{_TONE.get(action, "")}">{e(label)}</button></form>')
+def _form(csrf: str, idea_id: int, action: str, label: str, field: str = "", required: bool = False,
+          expect: str = "") -> str:
+    extra = {"expect": expect} if expect else {}
+    if field:
+        fid = f"action-{action}-{idea_id}"
+        head = f'<label for="{fid}">{e(label)}</label>'
+        box = (f'<input id="{fid}" type="text" name="text" placeholder="{e(field)}" maxlength="2000"'
+               f'{" required" if required else ""}>')
+    else:
+        head = f'<b>{e(label)}</b>'
+        box = "<br>"
+    return (f'<form method="post" action="/action">{_hidden(csrf, action=action, idea=idea_id, **extra)}'
+            f'{head}{box}<button class="{_TONE.get(action, "")}">{e(label)}</button></form>')
 
 
 def _actions(idea: Idea, csrf: str, maintainers: list[str]) -> str:
     s, f = idea.stage, []
+    tok = approve_token(idea)
     if s is Stage.SAFETY_UNSURE:
-        f += [_form(csrf, idea.id, "approve", "Allow it"),
-              _form(csrf, idea.id, "deny", "Reject", "Why it cannot go ahead", required=True)]
+        f += [_form(csrf, idea.id, "approve", "Allow it", expect=tok),
+              _form(csrf, idea.id, "deny", "Reject", "Why it cannot go ahead", required=True, expect=tok)]
     if s is Stage.POSSIBLE_DUPLICATE:
-        f += [_form(csrf, idea.id, "approve", "Not a duplicate"),
-              _form(csrf, idea.id, "deny", "Close as duplicate", "Of which idea", required=True)]
+        f += [_form(csrf, idea.id, "approve", "Not a duplicate", expect=tok),
+              _form(csrf, idea.id, "deny", "Close as duplicate", "Of which idea", required=True, expect=tok)]
+    if s is Stage.PLAN_FAILED:
+        f.append(_form(csrf, idea.id, "retry", "Retry planning"))
     if s in (Stage.PLAN_READY, Stage.WAITING_APPROVAL):
-        f += [_form(csrf, idea.id, "approve", "Approve plan" if s is Stage.PLAN_READY else "Approve resources"),
+        f += [_form(csrf, idea.id, "approve", "Approve plan" if s is Stage.PLAN_READY else "Approve resources",
+                    expect=tok),
               _form(csrf, idea.id, "suggest", "Re-plan", "Suggest a change", required=True),
-              _form(csrf, idea.id, "deny", "Deny", "Why", required=True)]
+              _form(csrf, idea.id, "deny", "Deny", "Why", required=True, expect=tok)]
     if s is Stage.BUILDING:
-        if not (idea.build or {}).get("pending"):
+        build = idea.build or {}
+        if not build.get("pending"):
+            if build.get("error") or build.get("files") or (build.get("review") or {}).get("safe") is False:
+                f.append(_form(csrf, idea.id, "retry", "Try again"))
             f.append(_form(csrf, idea.id, "built", "Mark built", "Note (optional)"))
     if s is Stage.UNDER_REVIEW:
-        f += [_form(csrf, idea.id, "publish", "Publish", "Install steps for the blog post (optional)"),
-              _form(csrf, idea.id, "deny", "Send back", "Changes needed", required=True)]
+        f += [_form(csrf, idea.id, "publish", "Publish", "Install steps for the blog post (optional)", expect=tok),
+              _form(csrf, idea.id, "deny", "Send back", "Changes needed", required=True, expect=tok)]
     if s not in TERMINAL:
         opts = "".join(f'<option value="{e(m)}">{e(m)}</option>' for m in maintainers if m != idea.maintainer)
         if opts:
+            sid = f"assign-{idea.id}"
             f.append(f'<form method="post" action="/action">{_hidden(csrf, action="assign", idea=idea.id)}'
-                     f'<b>Hand to another maintainer</b><br><select name="text">{opts}</select> '
+                     f'<label for="{sid}">Hand to another maintainer</label><br>'
+                     f'<select id="{sid}" name="text">{opts}</select> '
                      f'<button class="tonal">Reassign</button></form>')
         f.append(_form(csrf, idea.id, "stop", "Stop idea", "Reason", required=True))
     return f'<h2>Actions</h2><div class="actions">{"".join(f)}</div>' if f else ""
@@ -240,17 +269,21 @@ def idea_page(idea: Idea, audit: list[dict[str, str]], *, csrf: str, maintainers
                if admin else ""))
 
 
-def projects_page(projects: list[Project], *, csrf: str) -> str:
+def projects_page(projects: list[Project], *, csrf: str, form_name: str = "", form_summary: str = "",
+                  error: str = "") -> str:
     rows = "".join(
         f'<tr><td>{e(p.name)}</td><td>{e(p.summary)}</td><td class="muted">{e(p.updated_by)}, {ts(p.updated_at)}</td>'
         f'<td>{confirm(csrf, "/project", "Remove", f"Remove {p.name}", op="remove", name=p.name)}</td></tr>'
         for p in projects)
     table = ("<table><tr><th>Name</th><th>Summary</th><th>Updated</th><th></th></tr>" + rows + "</table>"
              if rows else empty("No projects yet", "Add one below so the planner knows it."))
+    err = f'<p class="err">{e(error)}</p>' if error else ""
     return (f"<h1>Projects</h1><p class='muted'>Short summaries the planner reads. The bot never writes them.</p>"
-            f"{table}<h2>Add or update</h2><form class='card' method='post' action='/project'>"
-            f"{_hidden(csrf, op='set')}<b>Name</b> (one word)<input type='text' name='name' required "
-            f"pattern='\\S+' maxlength='80'><b>Summary</b><input type='text' name='summary' required "
+            f"{table}<h2>Add or update</h2><form class='card' method='post' action='/project'>{err}"
+            f"{_hidden(csrf, op='set')}<label for='project-name'>Name</label> (one word)"
+            f"<input id='project-name' type='text' name='name' value='{e(form_name)}' required "
+            f"pattern='\\S+' maxlength='80'><label for='project-summary'>Summary</label>"
+            f"<input id='project-summary' type='text' name='summary' value='{e(form_summary)}' required "
             f"maxlength='1000'><button>Save</button></form>")
 
 

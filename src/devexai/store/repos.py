@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ..stages import WAITING_ON_MAINTAINER, InvalidTransition, Stage, check_move
@@ -30,6 +30,7 @@ class Idea:
     created_at: str
     updated_at: str
     build: dict[str, Any] | None = None  # what the bot built: files, review, request (Phase 2)
+    suggestions: list[dict[str, Any]] = field(default_factory=list)  # persisted plan suggestions
 
     @property
     def label(self) -> str:
@@ -46,10 +47,14 @@ def _row_to_idea(row) -> Idea:
         blog_url=row["blog_url"], live=row["live"], stop_reason=row["stop_reason"],
         waiting_since=row["waiting_since"], created_at=row["created_at"], updated_at=row["updated_at"],
         build=json.loads(row["build_json"]) if row["build_json"] else None,
+        suggestions=json.loads(row["suggestions_json"]) if row["suggestions_json"] else [],
     )
 
 
-_UPDATABLE = {"thread_ref", "maintainer", "topic", "title", "gate", "plan", "blog_url", "live", "stop_reason", "build"}
+_UPDATABLE = {
+    "thread_ref", "maintainer", "topic", "title", "gate", "plan", "blog_url",
+    "live", "stop_reason", "build", "suggestions",
+}
 
 
 class IdeaRepo:
@@ -85,10 +90,23 @@ class IdeaRepo:
             row = c.execute("SELECT * FROM ideas WHERE thread_ref = ?", (thread_ref,)).fetchone()
         return _row_to_idea(row) if row else None
 
-    def list(self, limit: int = 50) -> list[Idea]:
+    def list(self, limit: int = 50, offset: int = 0) -> list[Idea]:
         with self.db.connect() as c:
-            rows = c.execute("SELECT * FROM ideas ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+            rows = c.execute(
+                "SELECT * FROM ideas ORDER BY id DESC LIMIT ? OFFSET ?", (limit, offset)
+            ).fetchall()
         return [_row_to_idea(r) for r in rows]
+
+    def all(self, batch: int = 500) -> list[Idea]:
+        """Every idea in newest-first order, paged so large databases never silently truncate."""
+        out: list[Idea] = []
+        offset = 0
+        while chunk := self.list(batch, offset):
+            out.extend(chunk)
+            if len(chunk) < batch:
+                break
+            offset += batch
+        return out
 
     def in_stage(self, stage: Stage) -> list[Idea]:
         with self.db.connect() as c:
@@ -109,7 +127,7 @@ class IdeaRepo:
             raise ValueError(f"cannot update {sorted(unknown)}")
         cols, vals = [], []
         for key, value in fields.items():
-            if key in ("gate", "plan", "build"):
+            if key in ("gate", "plan", "build", "suggestions"):
                 key, value = f"{key}_json", None if value is None else json.dumps(value)
             cols.append(f"{key} = ?")
             vals.append(value)
@@ -119,8 +137,11 @@ class IdeaRepo:
             c.execute(f"UPDATE ideas SET {', '.join(cols)} WHERE id = ?", (*vals, idea_id))
         return self.get(idea_id)
 
-    def move(self, idea_id: int, dst: Stage, *, expect: Stage | None = None) -> Idea:
-        """Move to a new stage, validated against the state machine and done atomically."""
+    def move(self, idea_id: int, dst: Stage, *, expect: Stage | None = None, **fields: Any) -> Idea:
+        """Move to a new stage (and optionally update fields) atomically in one transaction."""
+        unknown = set(fields) - _UPDATABLE
+        if unknown:
+            raise ValueError(f"cannot update {sorted(unknown)}")
         with self.db.connect() as c:
             row = c.execute("SELECT stage FROM ideas WHERE id = ?", (idea_id,)).fetchone()
             if row is None:
@@ -131,10 +152,14 @@ class IdeaRepo:
             check_move(src, dst)
             ts = now()
             waiting = ts if dst in WAITING_ON_MAINTAINER else None
-            c.execute(
-                "UPDATE ideas SET stage = ?, waiting_since = ?, updated_at = ? WHERE id = ?",
-                (dst.value, waiting, ts, idea_id),
-            )
+            cols = ["stage = ?", "waiting_since = ?", "updated_at = ?"]
+            vals: list[Any] = [dst.value, waiting, ts]
+            for key, value in fields.items():
+                if key in ("gate", "plan", "build", "suggestions"):
+                    key, value = f"{key}_json", None if value is None else json.dumps(value)
+                cols.append(f"{key} = ?")
+                vals.append(value)
+            c.execute(f"UPDATE ideas SET {', '.join(cols)} WHERE id = ?", (*vals, idea_id))
         return self.get(idea_id)
 
     def reset_wait(self, idea_id: int) -> None:

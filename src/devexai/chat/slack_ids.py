@@ -8,12 +8,28 @@ the database, so mentions in old ideas still work after a restart.
 
 from __future__ import annotations
 
+import http.client
 import logging
 import re
 import threading
 import time
+import urllib.error
 
 log = logging.getLogger(__name__)
+
+
+def _is_network_error(exc: Exception) -> bool:
+    """True for transient network/rate-limit/5xx errors where a cached Slack ID is a reasonable fallback."""
+    if isinstance(exc, (OSError, TimeoutError, urllib.error.URLError, http.client.HTTPException)):
+        return True
+    response = getattr(exc, "response", None)
+    if response is not None:
+        status = getattr(response, "status_code", None)
+        if isinstance(status, int) and (status == 429 or status >= 500):
+            return True
+        if hasattr(response, "get") and response.get("error") == "ratelimited":
+            return True
+    return False
 
 _USER_TTL = 3600  # re-read a Slack profile (email, name) after an hour
 _SLUG = re.compile(r"[^a-z0-9._-]+")
@@ -31,6 +47,7 @@ class SlackIds:
         self.store = store
         self._lock = threading.Lock()
         self._profiles: dict[str, tuple[float, str, str]] = {}  # uid -> (read at, email, display name)
+        self._by_email: dict[str, tuple[float, str]] = {}       # email -> (read at, uid)
         self._channels: dict[str, str] = {}  # "#name" -> channel ID
         self._names: dict[str, str] = {}     # channel ID -> "#name"
 
@@ -66,19 +83,28 @@ class SlackIds:
         return name
 
     def uid_for(self, name: str) -> str | None:
-        """The Slack user ID behind a DevExAI name, looked up by email for maintainers never seen yet."""
-        if uid := self.store.meta.get(f"slack:name:{name}"):
-            return uid
+        """The Slack user ID behind a DevExAI name. For people with an email, resolve by email and refresh cache."""
         person = self.store.people.get(name)
-        if not person or not person.email:
-            return None
-        try:
-            uid = self.web.users_lookupByEmail(email=person.email)["user"]["id"]
-        except Exception:  # not in this workspace, or a different email on Slack
-            return None
-        self.store.meta.set(f"slack:name:{name}", uid)
-        self.store.meta.set(f"slack:uid:{uid}", name)
-        return uid
+        if person and person.email:
+            email = person.email.strip().lower()
+            with self._lock:
+                hit = self._by_email.get(email)
+            if hit and time.monotonic() - hit[0] < _USER_TTL:
+                return hit[1]
+            try:
+                uid = self.web.users_lookupByEmail(email=person.email)["user"]["id"]
+            except Exception as e:
+                if not _is_network_error(e):
+                    return None  # users_not_found or other non-network error: never fall back to a stale ID
+                uid = None  # transient network error: the last known ID is the best guess
+            if uid:
+                with self._lock:
+                    self._by_email[email] = (time.monotonic(), uid)
+                self.store.meta.set(f"slack:name:{name}", uid)
+                self.store.meta.set(f"slack:uid:{uid}", name)
+                return uid
+            return self.store.meta.get(f"slack:name:{name}") or None
+        return self.store.meta.get(f"slack:name:{name}") or None
 
     # channels
     def _load_channels(self) -> None:

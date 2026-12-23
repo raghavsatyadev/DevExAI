@@ -39,28 +39,28 @@ def slack_page(csrf: str, *, connected: bool, platform: str, bot_set: bool, app_
 
 <h2>Tokens</h2>
 <form class="card" style="max-width:640px" method="post" action="/slack">{_hidden(csrf, op="tokens")}
-<b>Bot User OAuth Token (xoxb-...)</b> {_is_set(bot_set)}
-<input {_SECRET} name="bot_token" placeholder="{keep if bot_set else "xoxb-..."}" aria-label="Bot token">
-<b>App-Level Token (xapp-...)</b> {_is_set(app_set)}
-<input {_SECRET} name="app_token" placeholder="{keep if app_set else "xapp-..."}" aria-label="App token">
+<label for="slack-bot-token">Bot User OAuth Token (xoxb-...)</label> {_is_set(bot_set)}
+<input id="slack-bot-token" {_SECRET} name="bot_token" placeholder="{keep if bot_set else "xoxb-..."}">
+<label for="slack-app-token">App-Level Token (xapp-...)</label> {_is_set(app_set)}
+<input id="slack-app-token" {_SECRET} name="app_token" placeholder="{keep if app_set else "xapp-..."}">
 <button>Save tokens</button>
 <p class="muted">Saved in the server's .env file, never shown again. After saving, press Connect (or Reconnect).</p>
 </form>
 
 <h2>Channels</h2>
 <form class="card" style="max-width:640px" method="post" action="/slack">{_hidden(csrf, op="channels")}
-<b>Ideas channel</b><input type="text" name="ideas" value="{e(ideas)}" required maxlength="81"
- pattern="#?[a-z0-9][a-z0-9_\\-]{{0,79}}" aria-label="Ideas channel">
-<b>Announcements channel</b><input type="text" name="public" value="{e(public)}" required maxlength="81"
- pattern="#?[a-z0-9][a-z0-9_\\-]{{0,79}}" aria-label="Announcements channel">
+<label for="slack-ideas">Ideas channel</label><input id="slack-ideas" type="text" name="ideas" value="{e(ideas)}"
+ required maxlength="81" pattern="#?[a-z0-9][a-z0-9_\\-]{{0,79}}">
+<label for="slack-public">Announcements channel</label><input id="slack-public" type="text" name="public"
+ value="{e(public)}" required maxlength="81" pattern="#?[a-z0-9][a-z0-9_\\-]{{0,79}}">
 <button>Save channels</button>
 <p class="muted">Public channels. In each one, type <code>/invite @DevExAI</code> so the bot can read and post.</p>
 </form>
 
 <h2>Licence key</h2>
 <form class="card" style="max-width:640px" method="post" action="/slack">{_hidden(csrf, op="licence")}
-<b>Licence key for updates</b> {_is_set(licence_set)}
-<input {_SECRET} name="licence" placeholder="{keep if licence_set else "licence key"}" aria-label="Licence key">
+<label for="slack-licence">Licence key for updates</label> {_is_set(licence_set)}
+<input id="slack-licence" {_SECRET} name="licence" placeholder="{keep if licence_set else "licence key"}">
 <button>Save licence key</button></form>
 
 <h2>Setting up the Slack app</h2>

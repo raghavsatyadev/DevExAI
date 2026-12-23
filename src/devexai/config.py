@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import os
+import threading
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+_ENV_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -31,8 +34,8 @@ class LLMSettings:
     timeout_seconds: int = 900
     recordings: str = ""  # folder: claude_cli saves its replies there, provider "replay" answers from it
     models: dict[str, str] = field(
-        default_factory=lambda: {"gate": "claude-opus-5-5", "planner": "claude-opus-5-5",
-                                 "builder": "claude-opus-5-5", "reviewer": "claude-opus-5-5"}
+        default_factory=lambda: {"gate": "claude-opus-5-6", "planner": "claude-opus-5-6",
+                                 "builder": "claude-opus-5-6", "reviewer": "claude-opus-5-6"}
     )
 
     def model_for(self, role: str) -> str:
@@ -102,7 +105,7 @@ def load_dotenv(path: Path) -> None:
     """Minimal .env reader: KEY=VALUE lines; existing environment variables win."""
     if not path.is_file():
         return
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -115,18 +118,28 @@ def save_env(path: Path, updates: dict[str, str]) -> None:
     for key, value in updates.items():
         if not key.isidentifier() or any(c in value for c in "\r\n\"'#") or value != value.strip():
             raise ValueError(f"refusing to write {key} to .env: unexpected characters")
-    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-    left = dict(updates)
-    for n, line in enumerate(lines):
-        key = line.split("=", 1)[0].strip()
-        if "=" in line and not line.lstrip().startswith("#") and key in left:
-            lines[n] = f"{key}={left.pop(key)}"
-    lines += [f"{k}={v}" for k, v in left.items()]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
-    os.environ.update(updates)
+    with _ENV_LOCK:
+        lines = path.read_text(encoding="utf-8-sig").splitlines() if path.is_file() else []
+        left = dict(updates)
+        for n, line in enumerate(lines):
+            key = line.split("=", 1)[0].strip()
+            if "=" in line and not line.lstrip().startswith("#") and key in left:
+                lines[n] = f"{key}={left.pop(key)}"
+        lines += [f"{k}={v}" for k, v in left.items()]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+        except BaseException:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        os.replace(tmp, path)
+        os.environ.update(updates)
 
 
 def _web(raw: dict) -> WebSettings:
@@ -135,7 +148,7 @@ def _web(raw: dict) -> WebSettings:
 
 
 def load_settings(path: Path) -> Settings:
-    data = tomllib.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    data = tomllib.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
     bot = data.get("bot", {})
     llm = data.get("llm", {})
     blog = data.get("blog", {})

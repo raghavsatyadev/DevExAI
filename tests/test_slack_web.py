@@ -67,7 +67,7 @@ def test_licence_and_test_results(admin, monkeypatch):
                                                                  Check(False, "Invite the <bot>.")])
     post(c, op="test")
     page = c.request("GET", "/slack")[1]
-    assert "1 thing(s) to fix" in page and "Invite the &lt;bot&gt;." in page
+    assert "1 thing to fix" in page and "Invite the &lt;bot&gt;." in page
 
 
 def test_connect_failure_keeps_running(admin):

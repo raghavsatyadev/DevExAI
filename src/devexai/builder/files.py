@@ -50,7 +50,10 @@ def clean(files: Any) -> dict[str, str]:
             raise BadFiles(f"{path} clashes with another file")
         folded.add(key)
         content = str(item.get("content", ""))
-        size = len(content.encode("utf-8"))
+        try:
+            size = len(content.encode("utf-8"))
+        except UnicodeEncodeError:
+            raise BadFiles(f"{path} contains invalid text") from None
         if size > MAX_FILE_BYTES:
             raise BadFiles(f"{path} is too big ({size} bytes)")
         total += size

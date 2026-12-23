@@ -10,7 +10,7 @@ from ..plan.planner import needs_approval
 from ..stages import LABELS, TERMINAL, InvalidTransition, Stage
 from ..store import Idea
 from . import building, post
-from .pipeline import BUILD, PLAN, POSTER, Job, ask_live, ask_poster
+from .pipeline import BUILD, MAINTAINER, PLAN, POSTER, Job, approve_token, ask_live, ask_poster, stage_buttons
 
 if TYPE_CHECKING:
     from .bot import Bot
@@ -24,12 +24,13 @@ HELP = """DevExAI commands:
 Maintainers:
   /devex-approve [id]              allow after an unsure safety check, approve a plan or its paid/login resources
   /devex-deny [id] <reason>        reject, deny resources, or send a built tool back (the bot rebuilds it)
+  /devex-retry [id]                retry failed planning or a failed bot build
   /devex-built [id] [note]         a person built it (or checked the bot's); it goes to review
   /devex-publish [id] [install]    release it: writes the blog post (Markdown) and announces it
   /devex-assign [id] <maintainer>  hand the idea to another maintainer
   /devex-projects [list | show <name> | set <name> <summary> | remove <name>]"""
 
-MAINTAINER_ONLY = {"approve", "deny", "built", "publish", "assign", "projects"}
+MAINTAINER_ONLY = {"approve", "deny", "retry", "built", "publish", "assign", "projects"}
 _ID = re.compile(r"#?(\d+)$")
 
 
@@ -112,6 +113,16 @@ def _cmd_status(bot: Bot, event: Event, rest: str) -> None:
     bot.reply(event, "\n".join(f"{i.label}: {LABELS[i.stage]}" for i in ideas))
 
 
+def _pop_token(idea: Idea, tail: str) -> str:
+    """If tail starts with an `at:` stage/version token, verify it matches the idea's current state."""
+    first, _, rest = tail.partition(" ")
+    if first.startswith("at:"):
+        if first != approve_token(idea):
+            raise Refusal("This was already handled.")
+        return rest.strip()
+    return tail
+
+
 def _cmd_stop(bot: Bot, event: Event, rest: str) -> None:
     idea, reason = _target(bot, event, rest)
     if event.user != idea.poster and not bot.router.is_maintainer(event.user):
@@ -119,12 +130,13 @@ def _cmd_stop(bot: Bot, event: Event, rest: str) -> None:
     if idea.stage in TERMINAL:
         raise Refusal(f"{idea.label} is already {LABELS[idea.stage]}.")
     reason = reason or "no reason given"
-    idea = bot.store.ideas.update(idea.id, stop_reason=f"{reason} (by {event.user})")
-    bot.move(idea, Stage.STOPPED, f"Stopped by {bot.chat.mention(event.user)}: {reason}", actor=event.user)
+    bot.move(idea, Stage.STOPPED, f"Stopped by {bot.chat.mention(event.user)}: {reason}", actor=event.user,
+             stop_reason=f"{reason} (by {event.user})")
 
 
 def _cmd_approve(bot: Bot, event: Event, rest: str) -> None:
-    idea, _ = _target(bot, event, rest)
+    idea, tail = _target(bot, event, rest)
+    _pop_token(idea, tail)
     who = bot.chat.mention(event.user)
     if idea.stage in (Stage.SAFETY_UNSURE, Stage.POSSIBLE_DUPLICATE):
         done = "allowed it" if idea.stage is Stage.SAFETY_UNSURE else "says it is not a duplicate"
@@ -139,20 +151,36 @@ def _cmd_approve(bot: Bot, event: Event, rest: str) -> None:
             _start_building(bot, idea, f"Plan approved by {who}.", event.user)
             return
         items = "\n".join(f"  - {r['name']}: {r['why']} (cost: {r['cost']})" for r in gated)
-        bot.move(idea, Stage.WAITING_APPROVAL,
-                 f"Plan approved by {who}. These need a maintainer's yes because they are paid or need "
-                 f"an account, key or licence:\n{items}\nKeys and logins go into the secret store, "
-                 "never into chat.", actor=event.user, buttons=(
-                     Button("Approve", f"/devex-approve {idea.id}"),
-                     Button("Deny", f"/devex-deny {idea.id} <reason>"),
-                     Button("Suggest alternative", f"/devex-suggest {idea.id} <alternative>"),
-                 ))
+        idea = bot.move(idea, Stage.WAITING_APPROVAL,
+                        f"Plan approved by {who}. These need a maintainer's yes because they are paid or need "
+                        f"an account, key or licence:\n{items}\nKeys and logins go into the secret store, "
+                        "never into chat.", actor=event.user, buttons=(
+                            Button("Approve", f"/devex-approve {idea.id} at:{Stage.WAITING_APPROVAL.value}:{idea.plan.get('version', 1) if idea.plan else 0}"),
+                            Button("Deny", f"/devex-deny {idea.id} <reason>"),
+                            Button("Suggest alternative", f"/devex-suggest {idea.id} <alternative>"),
+                        ))
     elif idea.stage is Stage.WAITING_APPROVAL:
         _start_building(bot, idea, f"Resources approved by {who}.", event.user)
     elif idea.stage is Stage.UNDER_REVIEW:
         raise Refusal(f"To release it, use `/devex-publish {idea.id} [install steps]`.")
     else:
         raise Refusal(f"{idea.label} is {LABELS[idea.stage]}; there is nothing to approve.")
+
+
+def _cmd_retry(bot: Bot, event: Event, rest: str) -> None:
+    idea, _ = _target(bot, event, rest)
+    who = bot.chat.mention(event.user)
+    if idea.stage is Stage.PLAN_FAILED:
+        bot.move(idea, Stage.RESEARCHING, f"{who} retried planning.", actor=event.user)
+        bot.pipeline.submit(Job(PLAN, idea.id))
+    elif idea.stage is Stage.BUILDING:
+        if (idea.build or {}).get("pending"):
+            raise Refusal(f"The bot is already building {idea.label}.")
+        if not building.retry(bot, idea, event.user):
+            raise Refusal(f"Bot building is turned off; build it by hand and run `/devex-built {idea.id}`.")
+        bot.pipeline.submit(Job(BUILD, idea.id))
+    else:
+        raise Refusal(f"{idea.label} is {LABELS[idea.stage]}; there is nothing to retry.")
 
 
 def _start_building(bot: Bot, idea: Idea, why: str, actor: str) -> None:
@@ -162,18 +190,16 @@ def _start_building(bot: Bot, idea: Idea, why: str, actor: str) -> None:
 
 def _cmd_deny(bot: Bot, event: Event, rest: str) -> None:
     idea, reason = _target(bot, event, rest)
-    reason = reason or "no reason given"
+    reason = _pop_token(idea, reason) or "no reason given"
     who = bot.chat.mention(event.user)
     if idea.stage is Stage.SAFETY_UNSURE:
-        idea = bot.store.ideas.update(idea.id, stop_reason=reason)
-        bot.move(idea, Stage.REJECTED, f"{who} decided it cannot go ahead: {reason}", actor=event.user)
+        bot.move(idea, Stage.REJECTED, f"{who} decided it cannot go ahead: {reason}", actor=event.user,
+                 stop_reason=reason)
     elif idea.stage is Stage.POSSIBLE_DUPLICATE:
-        idea = bot.store.ideas.update(idea.id, stop_reason=reason)
-        bot.move(idea, Stage.STOPPED, f"{who} closed it: {reason}", actor=event.user)
+        bot.move(idea, Stage.STOPPED, f"{who} closed it: {reason}", actor=event.user, stop_reason=reason)
     elif idea.stage in (Stage.PLAN_READY, Stage.WAITING_APPROVAL):
-        idea = bot.store.ideas.update(idea.id, stop_reason=f"denied: {reason}")
         bot.move(idea, Stage.STOPPED, f"{who} denied it: {reason}\n(To re-plan instead, use /devex-suggest.)",
-                 actor=event.user)
+                 actor=event.user, stop_reason=f"denied: {reason}")
     elif idea.stage is Stage.UNDER_REVIEW:
         if building.send_back(bot, idea, reason, event.user):
             bot.pipeline.submit(Job(BUILD, idea.id))
@@ -192,14 +218,22 @@ def _cmd_suggest(bot: Bot, event: Event, rest: str) -> None:
     if idea.stage not in (Stage.PLAN_READY, Stage.WAITING_APPROVAL):
         raise Refusal(f"{idea.label} is {LABELS[idea.stage]}; suggestions apply to a plan.")
     who = bot.chat.mention(event.user)
+    by = MAINTAINER if maintainer else POSTER
+    entry = {"by": by, "text": change, "checked": False, "links": [], "skipped_links": []}
+    existing = list(idea.suggestions or [])
+    if existing and not existing[-1].get("checked") and existing[-1].get("by") == by and existing[-1].get("text") == change:
+        suggestions = existing
+    else:
+        suggestions = [*existing, entry]
     if maintainer:
-        bot.move(idea, Stage.RESEARCHING, f"{who} suggested: {change}\nRe-planning.", actor=event.user)
-        bot.pipeline.submit(Job(PLAN, idea.id, note=change))
+        bot.move(idea, Stage.RESEARCHING, f"{who} suggested: {change}\nRe-planning.", actor=event.user,
+                 suggestions=suggestions)
+        bot.pipeline.submit(Job(PLAN, idea.id))
     else:  # not echoed: it has not passed the safety check yet
         bot.move(idea, Stage.RESEARCHING, f"Thanks {who}. Checking your suggestion, then re-planning.",
-                 actor=event.user)
+                 actor=event.user, suggestions=suggestions)
         bot.store.audit.add(idea.id, event.user, "suggestion", change[:500])
-        bot.pipeline.submit(Job(PLAN, idea.id, note=change, by=POSTER))
+        bot.pipeline.submit(Job(PLAN, idea.id))
 
 
 def _cmd_live(bot: Bot, event: Event, rest: str) -> None:
@@ -228,15 +262,20 @@ def _cmd_built(bot: Bot, event: Event, rest: str) -> None:
         raise Refusal(f"{idea.label} is {LABELS[idea.stage]}, not being built.")
     if (idea.build or {}).get("pending"):
         raise Refusal(f"The bot is still building {idea.label}; wait for its report.")
-    text =f"Built by {bot.chat.mention(event.user)}. {note}".strip()
+    old_build = idea.build or {}
+    next_ver = int(old_build.get("version") or (1 if old_build.get("files") else 0)) + 1
+    text = f"Built by {bot.chat.mention(event.user)}. {note}".strip()
     bot.move(idea, Stage.UNDER_REVIEW, f"{text}\nMaintainer: review the code, then "
              f"`/devex-publish {idea.id} [install steps]`, or `/devex-deny {idea.id} <changes needed>`.",
-             actor=event.user, buttons=(Button("Publish", f"/devex-publish {idea.id}"),
-                                        Button("Deny", f"/devex-deny {idea.id} <changes needed>")))
+             actor=event.user,
+             buttons=(Button("Publish", f"/devex-publish {idea.id} at:{Stage.UNDER_REVIEW.value}:{next_ver}"),
+                      Button("Deny", f"/devex-deny {idea.id} <changes needed>")),
+             build={**old_build, "version": next_ver})
 
 
 def _cmd_publish(bot: Bot, event: Event, rest: str) -> None:
     idea, note = _target(bot, event, rest)
+    note = _pop_token(idea, note)
     if idea.stage is not Stage.UNDER_REVIEW:
         raise Refusal(f"{idea.label} is {LABELS[idea.stage]}; only a reviewed tool can be published.")
     note = note or (idea.build or {}).get("install", "")
@@ -258,8 +297,7 @@ def _cmd_publish(bot: Bot, event: Event, rest: str) -> None:
     poster = bot.chat.mention(idea.poster)
     bot.announce(idea, f"Released by {bot.chat.mention(event.user)}. Blog post: {url}\n"
                  f"Thank you {poster} for the idea!", actor=event.user)
-    bot.chat.post(bot.settings.public_channel,
-                  f"New tool: *{idea.title or idea.label}*. Idea by {poster}. Read and install: {url}")
+    bot.post_public(f"New tool: *{idea.title or idea.label}*. Idea by {poster}. Read and install: {url}")
 
 
 def _cmd_assign(bot: Bot, event: Event, rest: str) -> None:
@@ -272,12 +310,14 @@ def _cmd_assign(bot: Bot, event: Event, rest: str) -> None:
     if name == idea.maintainer:
         raise Refusal(f"{bot.chat.mention(name)} already looks after {idea.label}.")
     old = idea.maintainer
-    bot.store.ideas.update(idea.id, maintainer=name)
+    updated = bot.store.ideas.update(idea.id, maintainer=name)
     if idea.waiting_since:
         bot.store.ideas.reset_wait(idea.id)  # the new maintainer gets the full response time
     bot.store.audit.add(idea.id, event.user, "reassigned", f"{old} -> {name}")
-    bot.say(idea, f"{bot.chat.mention(event.user)} handed {idea.label} to {bot.chat.mention(name)}"
-                  f" ({LABELS[idea.stage]}).")
+    bot.say(updated, f"{bot.chat.mention(event.user)} handed {idea.label} to {bot.chat.mention(name)}"
+                     f" ({LABELS[idea.stage]}).")
+    bot.tell_maintainer(updated, f"{event.user} handed this to you. Use `/devex-status {idea.id}` to see where it is.",
+                        buttons=stage_buttons(updated))
 
 
 def _cmd_projects(bot: Bot, event: Event, rest: str) -> None:
@@ -308,6 +348,6 @@ def _cmd_projects(bot: Bot, event: Event, rest: str) -> None:
 
 _COMMANDS = {
     "idea": _cmd_idea, "help": _cmd_help, "status": _cmd_status, "stop": _cmd_stop,
-    "approve": _cmd_approve, "deny": _cmd_deny, "suggest": _cmd_suggest, "built": _cmd_built,
-    "publish": _cmd_publish, "assign": _cmd_assign, "projects": _cmd_projects, "live": _cmd_live,
+    "approve": _cmd_approve, "deny": _cmd_deny, "retry": _cmd_retry, "suggest": _cmd_suggest,
+    "built": _cmd_built, "publish": _cmd_publish, "assign": _cmd_assign, "projects": _cmd_projects, "live": _cmd_live,
 }

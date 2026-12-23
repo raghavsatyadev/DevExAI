@@ -8,12 +8,14 @@ setup, elsewhere by replacing the program file.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import platform
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 from pathlib import Path
 
 from . import __version__
@@ -36,10 +38,27 @@ def version_tuple(text: str) -> tuple[int, ...]:
         return (0,)
 
 
+def _is_loopback_host(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def _check_update_server(server: str) -> None:
+    p = urllib.parse.urlsplit(server)
+    if p.scheme != "https" and not _is_loopback_host(p.hostname or ""):
+        raise DevexError("refusing to update over plain http (use https, or localhost for local testing)")
+
+
 def newer(server: str, home: Path) -> dict | None:
     """{"version", "name", "sha256"} of a newer build for this computer, or None."""
+    _check_update_server(server)
     info = fetch_json(f"{server}/get/version.json", home)
-    entry = (info.get("files") or {}).get(platform_tag())
+    files = info.get("files")
+    entry = files.get(platform_tag()) if isinstance(files, dict) else None
     if not isinstance(entry, dict) or version_tuple(info.get("version", "")) <= version_tuple(__version__):
         return None
     return {"version": str(info["version"]), "name": str(entry.get("name", "")), "sha256": str(entry.get("sha256", ""))}

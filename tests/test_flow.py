@@ -118,7 +118,8 @@ def test_plan_error_stops_with_reason(make_bot):
     bot = make_bot(plan_reply=LLMError("down"))
     say(bot, "carol", "idea")
     idea = only_idea(bot)
-    assert idea.stage is Stage.STOPPED and "planning failed" in idea.stop_reason
+    assert idea.stage is Stage.PLAN_FAILED
+    assert any(a["action"] == "plan_error" and "down" in a["detail"] for a in bot.store.audit.for_idea(idea.id))
 
 
 def test_escalation_lane_needs_second_yes(make_bot):
@@ -295,7 +296,7 @@ def test_poster_is_asked_about_a_live_build(make_bot):
 
 
 def test_live_poster_suggestion_is_gated_then_quoted(make_bot):
-    verdicts = iter(["pass", "fail"])
+    verdicts = iter(["pass", "reject"])
     bot = make_bot(gate_reply=lambda s, p: gate(next(verdicts, "pass")))
     say(bot, "carol", "Run ktlint before commit")
     idea = only_idea(bot)

@@ -71,10 +71,10 @@ def html_to_text(html: str) -> str:
 
 
 def fetch_one(opener, url: str, max_bytes: int, timeout: int, max_chars: int) -> dict:
-    if urlsplit(url).scheme not in ("http", "https"):
-        return {"url": url, "ok": False, "error": "only http(s) links are opened"}
-    req = urllib.request.Request(url, headers={"User-Agent": "DevExAI-safety-gate/0.1"})
     try:
+        if urlsplit(url).scheme not in ("http", "https"):
+            return {"url": url, "ok": False, "error": "only http(s) links are opened"}
+        req = urllib.request.Request(url, headers={"User-Agent": "DevExAI-safety-gate/0.1"})
         with opener.open(req, timeout=timeout) as resp:
             ctype = resp.headers.get_content_type()
             if not (ctype.startswith("text/") or ctype in ("application/json", "application/xhtml+xml")):
@@ -86,9 +86,9 @@ def fetch_one(opener, url: str, max_bytes: int, timeout: int, max_chars: int) ->
     truncated = len(body) > max_bytes
     try:
         codecs.lookup(charset)
-    except LookupError:  # a page can declare any charset name
-        charset = "utf-8"
-    text = body[:max_bytes].decode(charset, errors="replace")
+        text = body[:max_bytes].decode(charset, errors="replace")
+    except (LookupError, TypeError, ValueError):  # non-text codec (e.g. base64) or unknown charset
+        text = body[:max_bytes].decode("utf-8", errors="replace")
     if "html" in ctype:
         text = html_to_text(text)
     if len(text) > max_chars:
@@ -106,11 +106,10 @@ def main() -> None:
     job = json.loads(sys.stdin.read())
     socket.getaddrinfo = _public_only_getaddrinfo
     opener = make_opener()
-    pages = [
-        fetch_one(opener, u, int(job["max_bytes"]), int(job["timeout"]), int(job["max_chars"]))
-        for u in job["urls"]
-    ]
-    sys.stdout.write(json.dumps({"pages": pages}))
+    for u in job["urls"]:
+        page = fetch_one(opener, u, int(job["max_bytes"]), int(job["timeout"]), int(job["max_chars"]))
+        sys.stdout.write(json.dumps(page) + "\n")
+        sys.stdout.flush()
 
 
 if __name__ == "__main__":

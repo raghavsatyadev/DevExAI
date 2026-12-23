@@ -16,6 +16,8 @@ from http import HTTPStatus
 from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
+from devexai_cli.files import fragments
+from devexai_cli.net import DevexError
 from devexai_cli.statusline import install_set
 
 from ..builder.build import file_map
@@ -48,10 +50,15 @@ def published_files(h: _Handler, name: str) -> dict[str, str]:
 
 
 def by_hand_steps(idea, files: dict[str, str]) -> str | None:
-    """None when `devexai install` can add the tool (.claude/, .gemini/ or .codex/ files or a status-line
-    script, the same test the command uses); otherwise the tool's own install steps from its build record."""
-    if install_set({p: c.encode() for p, c in files.items()})[0]:
-        return None
+    """None when `devexai install` can add the tool (.claude/, .gemini/ or .codex/ files, settings
+    fragments, or a status-line script, the same test the command uses); otherwise the tool's own
+    install steps from its build record."""
+    try:
+        raw = {p: c.encode() for p, c in files.items()}
+        if install_set(raw)[0] or fragments(raw):
+            return None
+    except DevexError:
+        pass
     return str((idea.build or {}).get("install") or "")
 
 

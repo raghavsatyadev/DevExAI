@@ -38,8 +38,10 @@ log = logging.getLogger(__name__)
 
 COOKIE = "devexai_session"
 MAX_BODY = 64 * 1024
-ACTIONS = {"approve", "deny", "suggest", "built", "publish", "stop", "assign"}
+ACTIONS = {"approve", "deny", "retry", "suggest", "built", "publish", "stop", "assign"}
 LOOPBACK_NAMES = ("127.0.0.1", "localhost", "[::1]")
+_ASCII_ID = re.compile(r"[0-9]{1,18}")
+_PER_PAGE = 50
 _SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; "
                                "frame-ancestors 'none'; base-uri 'none'",
@@ -100,6 +102,8 @@ class Dashboard(ThreadingHTTPServer):
         self.env_path = env_path
         self.slack_checks = None  # the Slack page's last test results
         self.notices: list[str] = []  # shown on every page, e.g. "claude CLI not found", "update ready"
+        self.on_licence_saved = None
+        self.on_chat_connected = None
         self.setup_token: str | None = None if bot.store.people.anyone_can_sign_in() else secrets.token_urlsafe(32)
         ctx = None
         if web.tls:  # load before binding, so a bad file does not leave the port taken
@@ -153,9 +157,18 @@ class _Handler(BaseHTTPRequestHandler):
     server: Dashboard
     server_version = "DevExAI"
     sys_version = ""
+    timeout = 30
 
     def log_message(self, fmt, *args):  # never print request lines (they may hold the setup token)
         log.info("web %s %s -> %s", self.command, self.path.split("?")[0], args[1] if len(args) > 1 else "")
+
+    def _is_https(self) -> bool:
+        if self.server.web.tls:
+            return True
+        if self.server.web.public_url:
+            p = urllib.parse.urlsplit(self.server.web.public_url)
+            return p.scheme == "https" and self.headers.get("Host", "").lower() == p.netloc.lower()
+        return False
 
     # plumbing
     def _send(self, status: int, body: str = "", headers: dict[str, str] | None = None) -> None:
@@ -163,7 +176,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _send_bytes(self, status: int, data: bytes, content_type: str, headers: dict[str, str] | None = None) -> None:
         self.send_response(status)
-        extra = {"Strict-Transport-Security": "max-age=31536000"} if self.server.web.tls else {}
+        extra = {"Strict-Transport-Security": "max-age=31536000"} if self._is_https() else {}
         for key, value in {**_SECURITY_HEADERS, **extra, **(headers or {})}.items():
             self.send_header(key, value)
         if content_type:
@@ -180,7 +193,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(status, pages.message_page("Not allowed", why))
 
     def _cookie(self, sid: str, max_age: int = SESSION_SECONDS) -> dict[str, str]:
-        secure = "; Secure" if self.server.web.tls else ""
+        secure = "; Secure" if self._is_https() else ""
         return {"Set-Cookie": f"{COOKIE}={sid}; Max-Age={max_age}; HttpOnly; SameSite=Strict; Path=/{secure}"}
 
     def _host_ok(self) -> bool:
@@ -277,14 +290,19 @@ class _Handler(BaseHTTPRequestHandler):
 
         if url.path == "/":
             view = query.get("view", "open")
-            ideas = bot.store.ideas.list(1000)
+            raw_page = query.get("page", "1")
+            page = max(1, int(raw_page)) if _ASCII_ID.fullmatch(raw_page) else 1
+            ideas = bot.store.ideas.all()
             keep = {"open": lambda i: i.stage not in TERMINAL, "mine": lambda i: i.maintainer == me.name,
                     "waiting": lambda i: i.stage in WAITING_ON_MAINTAINER}.get(view, lambda i: True)
-            body = pages.ideas_page([i for i in ideas if keep(i)], overdue=bot.router.overdue,
-                                    user=me.name, view=view)
+            filtered = [i for i in ideas if keep(i)]
+            page = min(page, max(1, (len(filtered) + _PER_PAGE - 1) // _PER_PAGE))
+            start = (page - 1) * _PER_PAGE
+            body = pages.ideas_page(filtered[start:start + _PER_PAGE], overdue=bot.router.overdue,
+                                    user=me.name, view=view, page=page, total=len(filtered), per_page=_PER_PAGE)
             title = "Ideas"
         elif url.path == "/maintainers":
-            body = pages.maintainers_page(bot.router.maintainers, bot.store.ideas.list(100_000),
+            body = pages.maintainers_page(bot.router.maintainers, bot.store.ideas.all(),
                                           overdue=bot.router.overdue)
             title = "Maintainers"
         elif url.path == "/projects":
@@ -293,11 +311,11 @@ class _Handler(BaseHTTPRequestHandler):
             body, title = people_pages.account_page(me, sess.csrf), "Account"
         elif url.path == "/people" and me.is_admin:
             body = people_pages.people_page(bot.store.people.list(include_inactive=True),
-                                            bot.store.ideas.list(100_000), csrf=sess.csrf, me=me.name)
+                                            bot.store.ideas.all(), csrf=sess.csrf, me=me.name)
             title = "People"
         elif url.path == "/slack" and me.is_admin:
             body, title = slack_get(self, sess), "Slack"
-        elif m := re.fullmatch(r"/idea/(\d+)", url.path):
+        elif m := re.fullmatch(r"/idea/([0-9]{1,18})", url.path):
             try:
                 idea = bot.store.ideas.get(int(m.group(1)))
             except KeyError:
@@ -355,18 +373,19 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/action":
             return self._action(sess, form)
         if path == "/project":
-            return self._project(sess, form)
+            return self._project(sess, me, form)
         self._send(HTTPStatus.NOT_FOUND, pages.message_page("Not found", "No such action."))
 
     def _login(self, form: dict[str, str]) -> None:
         email, password = form.get("email", "").strip()[:254], form.get("password", "")[:200]
         who = self.client_address[0]
-        if self.server.throttle.blocked(who, email.lower()):
+        addr_limit = not (self.server.web.public_url and is_loopback(who))
+        if self.server.throttle.blocked(who, email.lower(), address_limit=addr_limit):
             return self._send(HTTPStatus.TOO_MANY_REQUESTS,
                               people_pages.login_page("Too many wrong passwords. Wait 15 minutes.", email))
         person = self.server.bot.store.people.check_login(email, password)
         if person is None:
-            self.server.throttle.failed(who, email.lower())
+            self.server.throttle.failed(who, email.lower(), address_limit=addr_limit)
             log.warning("dashboard: failed sign-in from %s", who)
             return self._send(HTTPStatus.UNAUTHORIZED, people_pages.login_page("Wrong email or password.", email))
         self.server.throttle.succeeded(who, email.lower())
@@ -387,30 +406,42 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _action(self, sess: Session, form: dict[str, str]) -> None:
         action, idea = form.get("action", ""), form.get("idea", "")
-        if action not in ACTIONS or not idea.isdigit():
+        if action not in ACTIONS or not _ASCII_ID.fullmatch(idea):
             return self._deny(HTTPStatus.BAD_REQUEST, "Unknown action.")
         text = " ".join(form.get("text", "").split())  # one line, like a chat command
+        if action in ("approve", "publish", "deny") and (expect := form.get("expect", "").strip()):
+            text = f"{expect} {text}".strip()
         said = self.run_command(sess, f"/devex-{action} {idea} {text}".rstrip(), int(idea))
         self.server.sessions.flash(sess, said or f"Done: {action} #{idea}.")
         self._redirect(f"/idea/{idea}")
 
     def _delete_idea(self, sess: Session, me, form: dict[str, str]) -> None:
         bot = self.server.bot
+        raw_id = form.get("idea", "")
+        if not _ASCII_ID.fullmatch(raw_id):
+            self.server.sessions.flash(sess, "No such idea.")
+            return self._redirect("/")
         try:
-            idea = bot.store.ideas.get(int(form.get("idea", "")))
+            idea = bot.store.ideas.get(int(raw_id))
             with self.server.chat_lock:
                 said = bot.delete_idea(idea, me.name)
         except (KeyError, ValueError) as e:
             self.server.sessions.flash(sess, str(e).strip("'") or "No such idea.")
-            return self._redirect(f"/idea/{form.get('idea', '')}" if form.get("idea", "").isdigit() else "/")
+            return self._redirect(f"/idea/{raw_id}")
         self.server.sessions.flash(sess, said)
         self._redirect("/")
 
-    def _project(self, sess: Session, form: dict[str, str]) -> None:
+    def _project(self, sess: Session, me, form: dict[str, str]) -> None:
         op, name = form.get("op", ""), form.get("name", "").strip()
         summary = " ".join(form.get("summary", "").split())
-        if op not in ("set", "remove") or not re.fullmatch(r"\S{1,80}", name):
-            return self._deny(HTTPStatus.BAD_REQUEST, "Give a one-word project name.")
+        if op not in ("set", "remove"):
+            return self._deny(HTTPStatus.BAD_REQUEST, "Unknown action.")
+        if not re.fullmatch(r"\S{1,80}", name) or (op == "set" and not summary):
+            err = "Give a one-word project name." if not re.fullmatch(r"\S{1,80}", name) else "Give a project summary."
+            body = pages.projects_page(self.server.bot.store.projects.list(), csrf=sess.csrf,
+                                       form_name=name, form_summary=summary, error=err)
+            return self._send(HTTPStatus.BAD_REQUEST, pages.layout(
+                "Projects", body, user=me.name, is_admin=me.is_admin, csrf=sess.csrf, notices=self.server.notices))
         said = self.run_command(sess, f"/devex-projects {op} {name} {summary}".rstrip(), None)
         self.server.sessions.flash(sess, said)
         self._redirect("/projects")

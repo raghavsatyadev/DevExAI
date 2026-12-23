@@ -93,6 +93,7 @@ transition:border-radius var(--fast-spatial),transform var(--fast-spatial),backg
 box-shadow var(--fast-effects);display:inline-flex;align-items:center;justify-content:center;gap:8px}
 button:hover,summary.btn:hover{box-shadow:inset 0 0 0 100px color-mix(in srgb,currentColor 8%,transparent)}
 button:active,summary.btn:active{border-radius:12px;transform:scale(.96)}
+button[disabled]{opacity:.45;cursor:not-allowed;box-shadow:none;transform:none}
 button.tonal,summary.btn.tonal{background:var(--secondary-container);color:var(--on-secondary-container)}
 button.danger,summary.btn.danger{background:var(--error-container);color:var(--on-error-container)}
 button.danger.strong{background:var(--error);color:var(--surface-lowest)}
@@ -111,7 +112,7 @@ select{width:auto;min-width:160px}select.wide{width:100%}
 input:hover,select:hover{border-color:var(--on-surface)}
 input:focus,select:focus{outline:0;border-color:var(--primary);box-shadow:inset 0 0 0 1px var(--primary)}
 input:user-invalid{border-color:var(--error);box-shadow:inset 0 0 0 1px var(--error)}
-form b{display:inline-block;margin:4px 6px 0 0;font-size:13px;letter-spacing:.02em;color:var(--on-surface-variant)}
+form b,form label{display:inline-block;margin:4px 6px 0 0;font-size:13px;font-weight:600;letter-spacing:.02em;color:var(--on-surface-variant)}
 """
 
 _SURFACES = """
@@ -143,10 +144,10 @@ padding:14px 20px;margin:0 0 12px;white-space:pre-wrap;animation:pop var(--defau
 pre{font:13px/1.5 var(--mono);white-space:pre-wrap;word-break:break-word;background:var(--surface-container);
 padding:14px 16px;border-radius:16px;margin:6px 0}
 details{margin:6px 0}details>summary{cursor:pointer;border-radius:12px;padding:4px 0}
-.actions{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
+.actions{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:12px}
 .actions form{background:var(--surface-low);border-radius:24px;padding:18px 20px;margin:0;
 display:flex;flex-direction:column;align-items:flex-start;gap:4px}
-.actions form b{font-size:15px;color:var(--on-surface);margin-bottom:4px}
+.actions form b,.actions form label{font-size:15px;color:var(--on-surface);margin-bottom:4px}
 .actions form input,.actions form select{margin:2px 0 10px}
 .filters{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 16px}
 .filters a{padding:6px 16px;border-radius:12px;border:1px solid var(--outline-variant);text-decoration:none;

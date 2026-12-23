@@ -2,7 +2,8 @@
 
 `devexai install` copies the script under .claude/ and sets statusLine in the assistant's settings file
 (settings.local.json in a project, so a machine path is never committed; settings.json with --global).
-Only the statusLine key is touched; the old value is kept in the receipt and put back on uninstall.
+Edits go through jsonedit so comments, key order, indentation and non-ASCII text are preserved; the old
+value is kept in the receipt and put back on uninstall.
 """
 
 from __future__ import annotations
@@ -10,7 +11,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .files import installable, target
+from . import jsonedit
+from .files import atomic_write_text, installable, target
+from .merge_rules import canonical
 from .net import DevexError, plain
 
 EXAMPLE = "settings.example.json"
@@ -48,23 +51,36 @@ def read(root: Path, rel: str) -> dict | None:
     if not path.is_file():
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8") or "{}")
-    except ValueError:
-        raise DevexError(f"{path} is not valid JSON; fix it first, devexai will not rewrite it") from None
-    if not isinstance(data, dict):
+        text = path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        raise DevexError(f"{path} is not valid JSON (not UTF-8); fix it first, devexai will not rewrite it") from None
+    try:
+        node = jsonedit.parse(text, str(path))
+    except DevexError as e:
+        raise DevexError(f"{path} is not valid JSON ({e}); fix it first, devexai will not rewrite it") from None
+    if node.kind != "object":
         raise DevexError(f"{path} is not a JSON object; not changing it")
-    return data
+    return node.value
 
 
 def write(root: Path, rel: str, data: dict) -> None:
     path = target(root, rel)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
-def plan(root: Path, rel: str, want: dict, old: dict | None, force: bool) -> tuple[str, str | None]:
+def plan(
+    root: Path, rel: str, want: dict, old: dict | None, force: bool, *, text_override: str | None = None,
+) -> tuple[str, str | None]:
     """(action, problem): action set | same | replace | update; problem blocks unless --force."""
-    have = (read(root, rel) or {}).get(KEY, _ABSENT)
+    if old and old.get("file") and old.get("file") != rel:
+        raise DevexError(
+            f"this tool already set {KEY} in {old['file']}; uninstall it there before changing {rel}"
+        )
+    if text_override is not None:
+        data = jsonedit.parse_root(text_override, rel).value if text_override.strip() else {}
+    else:
+        data = read(root, rel) or {}
+    have = data.get(KEY, _ABSENT)
     if have is _ABSENT:
         return "set", None
     if have == want:
@@ -74,16 +90,59 @@ def plan(root: Path, rel: str, want: dict, old: dict | None, force: bool) -> tup
     return "replace", None if force else f"{rel} already has a {KEY} that is not from this tool"
 
 
-def apply(root: Path, rel: str, want: dict, old: dict | None) -> dict:
-    """Set statusLine; returns the receipt entry (what was there first, kept across updates)."""
+def apply(root: Path, rel: str, want: dict, old: dict | None, *, on_receipt=None) -> dict:
+    """Set statusLine; returns the receipt entry (preserves every replaced value and its raw text)."""
+    path = target(root, rel)
+    raw_text = path.read_bytes().decode("utf-8") if path.is_file() else ""
     data = read(root, rel)
-    first = old if old and old.get("file") == rel else {
-        "file": rel, "created": data is None,
-        **({"before": data[KEY]} if data and KEY in data else {})}
-    data = data or {}
-    data[KEY] = want
-    write(root, rel, data)
-    return {**first, "after": want}
+    have = data[KEY] if data and KEY in data else _ABSENT
+    before_raw: str | None = None
+    if have is not _ABSENT and raw_text:
+        m = next((m for m in jsonedit.parse_root(raw_text, str(path)).members if m.key == KEY), None)
+        if m is not None:
+            before_raw = raw_text[m.value.start:m.value.end]
+    if old and old.get("file") == rel:
+        if have == old.get("after"):
+            first = dict(old)
+        else:
+            history = list(old.get("history", []))
+            if "before" in old and old["before"] != have:
+                history.append(old["before"])
+            first = {"file": rel, "created": False if have is not _ABSENT else old.get("created", False)}
+            if have is not _ABSENT:
+                first["before"] = have
+                if before_raw is not None:
+                    first["before_raw"] = before_raw
+            elif "before" in old:
+                first["before"] = old["before"]
+                if "before_raw" in old:
+                    first["before_raw"] = old["before_raw"]
+            if history:
+                first["history"] = history
+    else:
+        first = {"file": rel, "created": data is None}
+        if have is not _ABSENT:
+            first["before"] = have
+            if before_raw is not None:
+                first["before_raw"] = before_raw
+    rec = {**first, "after": want}
+    new_text = jsonedit.set_member(raw_text, [], KEY, want, str(path))
+    expected = dict(data or {})
+    expected[KEY] = want
+    if canonical(jsonedit.parse_root(new_text, str(path)).value) != canonical(expected):
+        raise DevexError(f"safety check failed while editing {rel}; nothing was written.")
+    if on_receipt is not None:
+        on_receipt(rec)
+    try:
+        atomic_write_text(path, new_text)
+    except BaseException:
+        if on_receipt is not None:
+            try:
+                on_receipt(old)
+            except OSError:
+                pass
+        raise
+    return rec
 
 
 def undo_plan(root: Path, rec: dict) -> str:
@@ -96,15 +155,30 @@ def undo_plan(root: Path, rec: dict) -> str:
 def undo(root: Path, rec: dict) -> None:
     if undo_plan(root, rec) not in ("restore", "unset"):
         return
-    data = read(root, rec["file"]) or {}
+    path = target(root, rec["file"])
+    raw_text = path.read_bytes().decode("utf-8")
+    before_data = jsonedit.parse_root(raw_text, str(path)).value
+    expected = dict(before_data)
     if "before" in rec:
-        data[KEY] = rec["before"]
+        raw_before = rec.get("before_raw")
+        root_node = jsonedit.parse_root(raw_text, str(path))
+        existing_m = next((m for m in root_node.members if m.key == KEY), None)
+        if (isinstance(raw_before, str) and existing_m is not None
+                and canonical(jsonedit.parse(raw_before, str(path)).value) == canonical(rec["before"])):
+            new_text = raw_text[:existing_m.value.start] + raw_before + raw_text[existing_m.value.end:]
+        else:
+            new_text = jsonedit.set_member(raw_text, [], KEY, rec["before"], str(path))
+        expected[KEY] = rec["before"]
     else:
-        data.pop(KEY, None)
-    if not data and rec.get("created"):
-        target(root, rec["file"]).unlink()
+        new_text = jsonedit.remove(raw_text, [KEY], None, str(path))
+        expected.pop(KEY, None)
+    after_data = jsonedit.parse_root(new_text, str(path)).value
+    if canonical(after_data) != canonical(expected):
+        raise DevexError(f"safety check failed while updating {rec['file']}; nothing was written.")
+    if not after_data and rec.get("created") and not jsonedit.has_comments(new_text):
+        path.unlink()
     else:
-        write(root, rec["file"], data)
+        atomic_write_text(path, new_text)
 
 
 def describe(want: dict) -> str:

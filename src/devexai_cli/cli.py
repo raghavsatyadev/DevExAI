@@ -29,6 +29,8 @@ def parser(prog: str = "devexai") -> argparse.ArgumentParser:
         c.add_argument("--yes", "-y", action="store_true", help="do not ask")
         if cmd == "install":
             c.add_argument("--force", action="store_true", help="replace files that are not from this tool")
+            c.add_argument("--dry-run", action="store_true",
+                           help="show planned changes without running the AI check or writing files")
     c = sub.add_parser("connect", help="remember the DevExAI server and trust its certificate")
     c.add_argument("url", help="the server's address, e.g. https://devexai.example:8765")
     c.add_argument("--no-system", action="store_true", help="do not add its certificate authority to Windows")
@@ -53,13 +55,15 @@ def main(argv: list[str] | None = None, home: Path | None = None, prog: str = "d
         elif args.command == "install":
             root = home if args.glob else (args.dir or Path.cwd()).resolve()
             install(server, args.tool, root, home=home, yes=args.yes, force=args.force,
+                    dry_run=args.dry_run, glob=args.glob,
                     scope=" --global" if args.glob else "",
                     settings_file=statusline.GLOBAL_FILE if args.glob else statusline.PROJECT_FILE)
         else:
             uninstall(args.tool, home if args.glob else (args.dir or Path.cwd()).resolve(), yes=args.yes)
-        if hint := selfupdate.notice(server, home):
-            print(hint, file=sys.stderr)
+        if not (args.command == "install" and args.dry_run):
+            if hint := selfupdate.notice(server, home):
+                print(hint, file=sys.stderr)
         return 0
-    except DevexError as e:
+    except (DevexError, OSError) as e:
         print(f"devexai: {e}", file=sys.stderr)
         return 1

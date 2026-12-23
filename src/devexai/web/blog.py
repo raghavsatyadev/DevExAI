@@ -23,10 +23,11 @@ from .clean import clean
 from .markdown import code_block, inline, split_front, to_html  # noqa: F401  (used by get_routes and tests)
 from .theme import CSS
 
-NAME = re.compile(r"\d{4,}-[a-z0-9-]{1,60}\.html")  # post.filename(): idea number + ASCII slug
-OLD_NAME = re.compile(r"\d{4,}-[a-z0-9-]{1,60}\.md")  # posts from before they were HTML
+NAME = re.compile(r"[0-9]{4,18}-[a-z0-9-]{1,60}\.html")  # post.filename(): idea number + ASCII slug
+OLD_NAME = re.compile(r"[0-9]{4,18}-[a-z0-9-]{1,60}\.md")  # posts from before they were HTML
 MAX_POST_BYTES = 512 * 1024
 MAX_POSTS = 500
+_INDEX_CACHE: dict[Path, tuple[tuple[tuple[str, int, int], ...], str]] = {}
 
 # Copy buttons. The page policy allows only this exact script (by its hash), so no inline handlers.
 SCRIPT = """
@@ -93,11 +94,25 @@ def hero(eyebrow: str, title_html: str, rest: str = "") -> str:
 
 
 def index_page(folder: Path) -> str:
-    names = sorted((p.name for p in folder.glob("*.html") if NAME.fullmatch(p.name)), reverse=True) \
-        if folder.is_dir() else []
+    resolved = folder.resolve()
+    entries: list[tuple[str, int, int]] = []
+    if resolved.is_dir():
+        for p in sorted(resolved.glob("*.html"), key=lambda x: x.name, reverse=True):
+            if NAME.fullmatch(p.name):
+                try:
+                    st = p.stat()
+                except OSError:
+                    continue
+                entries.append((p.name, st.st_mtime_ns, st.st_size))
+                if len(entries) >= MAX_POSTS:
+                    break
+    sig = tuple(entries)
+    cached = _INDEX_CACHE.get(resolved)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
     cards = []
-    for name in names[:MAX_POSTS]:
-        if (post := _read(folder, name)) is None:
+    for name, _, _ in entries:
+        if (post := _read(resolved, name)) is None:
             continue
         facts = post[0]
         topic = f'<span class="chip">{escape(facts["topic"])}</span>' if facts.get("topic") else ""
@@ -110,7 +125,9 @@ def index_page(folder: Path) -> str:
             'maintainer releases the tool.</p></div>')
     lede = ('<p class="lede">Tools built from colleagues\' ideas, reviewed by a maintainer and ready to '
             'install with one command.</p>')
-    return _page("Blog", hero("DevExAI blog", "Published tools", lede) + body)
+    html = _page("Blog", hero("DevExAI blog", "Published tools", lede) + body)
+    _INDEX_CACHE[resolved] = (sig, html)
+    return html
 
 
 def tool_slug(name: str) -> str:

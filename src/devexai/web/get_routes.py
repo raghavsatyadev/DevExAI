@@ -33,19 +33,34 @@ if TYPE_CHECKING:
 
 FILES = {"windows-x64": "DevExAI-User-Setup.exe", "linux-x64": "devexai-linux-x64"}
 _PYZ_MAIN = b"import sys\nfrom devexai_cli.cli import main\nsys.exit(main())\n"
-_INSTALL_SH = r"""#!/bin/sh
+_INSTALL_SH_CA = r"""#!/bin/sh
 # Installs the DevExAI developer command (devexai) for this user and connects it to the DevExAI server.
 set -eu
 server=@SERVER@
 mkdir -p "$HOME/.devex" "$HOME/.local/bin"
-trust=""
 if curl -fsSk "$server/get/ca.pem" -o "$HOME/.devex/ca.pem.new"; then
   mv "$HOME/.devex/ca.pem.new" "$HOME/.devex/ca.pem"
-  trust="--cacert $HOME/.devex/ca.pem"
+  curl -fsS --cacert "$HOME/.devex/ca.pem" "$server/get/devexai-linux-x64" -o "$HOME/.local/bin/devexai.new"
 else
   rm -f "$HOME/.devex/ca.pem.new"
+  curl -fsS "$server/get/devexai-linux-x64" -o "$HOME/.local/bin/devexai.new"
 fi
-curl -fsS $trust "$server/get/devexai-linux-x64" -o "$HOME/.local/bin/devexai.new"
+chmod 755 "$HOME/.local/bin/devexai.new"
+mv "$HOME/.local/bin/devexai.new" "$HOME/.local/bin/devexai"
+"$HOME/.local/bin/devexai" connect "$server"
+case ":$PATH:" in
+  *":$HOME/.local/bin:"*) ;;
+  *) echo "Add ~/.local/bin to your PATH, for example in ~/.profile: export PATH=\"\$HOME/.local/bin:\$PATH\"" ;;
+esac
+echo "Done. Install a tool with: devexai install <tool>"
+"""
+
+_INSTALL_SH_VERIFIED = r"""#!/bin/sh
+# Installs the DevExAI developer command (devexai) for this user and connects it to the DevExAI server.
+set -eu
+server=@SERVER@
+mkdir -p "$HOME/.devex" "$HOME/.local/bin"
+curl -fsS "$server/get/devexai-linux-x64" -o "$HOME/.local/bin/devexai.new"
 chmod 755 "$HOME/.local/bin/devexai.new"
 mv "$HOME/.local/bin/devexai.new" "$HOME/.local/bin/devexai"
 "$HOME/.local/bin/devexai" connect "$server"
@@ -115,26 +130,30 @@ def pyz_bytes(folder: Path) -> bytes:
     return b"#!/usr/bin/env python3\n" + buf.getvalue()
 
 
-def install_sh(origin: str) -> str:
-    return _INSTALL_SH.replace("@SERVER@", shlex.quote(origin))
+def install_sh(origin: str, *, has_ca: bool = False) -> str:
+    template = _INSTALL_SH_CA if has_ca else _INSTALL_SH_VERIFIED
+    return template.replace("@SERVER@", shlex.quote(origin))
 
 
 def get_page(origin: str, web: WebSettings) -> str:
     ids = iter(range(1, 1000))
     info = version_info()["files"]
+    pem = authority_pem(web)
     win = (f'<div class="row"><a class="btn" href="/get/{FILES["windows-x64"]}" download>'
            f'Download DevExAI for Windows</a></div><p>Run it and click through: it installs the '
            f'<code>devexai</code> command, trusts the company certificate and connects to this server '
            f'(<code>{escape(origin)}</code>). No Python and no admin rights needed.</p>') \
         if "windows-x64" in info else '<p class="muted">The Windows setup is not on this server.</p>'
-    nix = (f'<p>In a terminal:</p>{blog.code_block(f"curl -fsSk {origin}/get/install.sh | sh", ids)}'
-           if "linux-x64" in info else "")
     fp = ""
-    if pem := authority_pem(web):
+    if pem:
         from devexai_cli.connect import fingerprint
 
-        fp = (f'<p class="muted">The company certificate authority\'s SHA-256 fingerprint, to check it: '
-              f'<code>{fingerprint(pem)}</code> (<a href="/get/ca.pem">ca.pem</a>)</p>')
+        fp = (f'<p class="muted">The company certificate authority\'s SHA-256 fingerprint, to compare before '
+              f'trusting: <code>{fingerprint(pem)}</code> (<a href="/get/ca.pem">ca.pem</a>)</p>')
+    curl_flags = "-fsSk" if pem else "-fsS"
+    nix = (f'<p>In a terminal:</p>{blog.code_block(f"curl {curl_flags} {origin}/get/install.sh | sh", ids)}'
+           + (fp if pem else "")
+           if "linux-x64" in info else "")
     pyz = (f'<p>Download <a href="/get/devexai.pyz" download>devexai.pyz</a> (needs Python 3.11 or later), '
            f'then run it with Python wherever a post says <code>devexai</code>:</p>'
            f'{blog.code_block(f"python3 devexai.pyz connect {origin}", ids)}'
@@ -163,7 +182,8 @@ def get_get(h: _Handler, path: str, base_csp: str) -> None:
     if path == "/get/ca.pem" and (pem := authority_pem(web)):
         return h._send_bytes(HTTPStatus.OK, pem, "application/x-pem-file", attach("devexai-ca.pem"))
     if path == "/get/install.sh":
-        return h._send_bytes(HTTPStatus.OK, install_sh(origin).encode(), "text/x-shellscript; charset=utf-8", {})
+        script = install_sh(origin, has_ca=bool(authority_pem(web)))
+        return h._send_bytes(HTTPStatus.OK, script.encode(), "text/x-shellscript; charset=utf-8", {})
     if path == "/get/devexai.pyz":
         return h._send_bytes(HTTPStatus.OK, pyz_bytes(cli_sources()), "application/octet-stream",
                              attach("devexai.pyz"))

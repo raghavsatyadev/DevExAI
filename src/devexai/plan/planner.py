@@ -65,12 +65,21 @@ SCHEMA: dict[str, Any] = {
 
 
 def build_prompt(
-    quoter: Quoter, idea: Idea, pages: list[Page], projects: list[Project], others: list[Idea]
+    quoter: Quoter, idea: Idea, pages: list[Page], projects: list[Project], others: list[Idea],
+    *, previous_plan: dict[str, Any] | None = None, unread_links: list[str] = (),
 ) -> str:
     parts = [f"Idea #{idea.id}, titled {idea.title!r}, topic {idea.topic!r}:", quoter.quote("idea", idea.text)]
+    if previous_plan:
+        parts += ["Previous plan (to revise based on the suggestions):",
+                  quoter.quote("previous-plan", format_plan(previous_plan))]
     for page in pages:
         if page.ok:
             parts += [f"Linked page {page.url}:", quoter.quote(page.url, page.text)]
+        else:
+            parts += [f"Linked page {page.url} could not be fetched:", quoter.quote(page.url, page.error)]
+    if unread_links:
+        parts += ["Links that were not fetched (above the link limit or skipped after manual allow):",
+                  quoter.quote("unread-links", "\n".join(unread_links))]
     if projects:
         parts.append("Company projects (written by maintainers):")
         parts += [f"- {p.name}: {p.summary}" for p in projects]
@@ -90,11 +99,13 @@ def _lane(resource: dict[str, Any]) -> str:
 def make_plan(
     llm: LLMProvider, settings: Settings, idea: Idea, pages: list[Page],
     projects: list[Project], others: list[Idea],
+    *, previous_plan: dict[str, Any] | None = None, unread_links: list[str] = (),
 ) -> dict[str, Any]:
     quoter = Quoter()
     out = llm.complete(
         "planner", SYSTEM.format(data_rule=quoter.rule),
-        build_prompt(quoter, idea, pages, projects, others), SCHEMA,
+        build_prompt(quoter, idea, pages, projects, others,
+                     previous_plan=previous_plan, unread_links=unread_links), SCHEMA,
     )
     if not isinstance(out.get("summary"), str) or not out["summary"].strip():
         raise LLMError("planner returned no summary")
