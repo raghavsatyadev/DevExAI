@@ -356,3 +356,7 @@ button on every post.
   download them. On both Windows and Linux the app updates itself, using the customer's licence key.
 
 There are no open questions right now.
+
+## License
+
+[MIT](LICENSE). The deck photos in `.claude/deck/photos` are from Unsplash and keep the Unsplash License.
