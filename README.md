@@ -166,6 +166,12 @@ All screenshots and recordings in this README were captured from an isolated tem
 - Multi-account LLM load balancing and budget limits are planned, not implemented yet.
 - GitHub Releases and signed Windows installers are not published yet; build from source or configure your own `[update] url` server.
 
+## Related Projects
+
+- [agent-workflow](https://github.com/raghavsatyadev/agent-workflow): local multi-agent skills, hooks, rules, and routing for Claude Code, Antigravity, and T3 Code.
+- [TestBench](https://github.com/raghavsatyadev/TestBench): YAML-based end-to-end test runner for Android apps, Windows desktop apps, websites, and static checks.
+- [AndroidWorld](https://github.com/raghavsatyadev/AndroidWorld): desktop Android device manager and local MCP server for coding agents.
+
 ## License and credits
 
 Released under the [MIT License](LICENSE). The deck photos under `.claude/deck/photos` are from Unsplash and remain under the Unsplash License.
