@@ -8,7 +8,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from ..chat.slack import SlackChat
-from ..chat.slack_check import check_slack
+from ..chat.slack_check import check_slack, verify_slack_tokens
 from ..config import save_env
 from . import slack_pages
 
@@ -58,10 +58,13 @@ def _do(h: _Handler, me: Person, op: str, form: dict[str, str]) -> str:
                 updates[key] = value
         if not updates:
             return "Nothing to save: both token boxes were empty."
+        err = verify_slack_tokens(updates.get("SLACK_BOT_TOKEN"), updates.get("SLACK_APP_TOKEN"))
+        if err:
+            return err
         save_env(server.env_path, updates)
         bot.store.audit.add(None, me.name, "slack:tokens", ", ".join(sorted(updates)))  # names only, never values
         tail = " Press Reconnect to use them." if isinstance(bot.chat, SlackChat) else " Now Test connection."
-        return "Tokens saved." + tail
+        return "Tokens verified and saved." + tail
     if op == "channels":
         names = {}
         for field, setting in (("ideas", "ideas_channel"), ("public", "public_channel")):

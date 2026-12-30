@@ -16,6 +16,24 @@ def _err(e: Exception) -> str:
     return str(resp.get("error")) if resp is not None and hasattr(resp, "get") else type(e).__name__
 
 
+def verify_slack_tokens(bot_token: str | None = None, app_token: str | None = None, *, web=None) -> str | None:
+    """Test whichever Slack tokens were provided against Slack's API before saving. Returns None on success or an error."""
+    from slack_sdk import WebClient
+
+    if bot_token:
+        try:
+            (web or WebClient(token=bot_token)).auth_test()
+        except Exception as e:
+            return f"Slack refused the bot token ({_err(e)}). Copy it again from Install App."
+    if app_token:
+        try:
+            (web or WebClient()).apps_connections_open(app_token=app_token)
+        except Exception as e:
+            return (f"Slack refused the app token ({_err(e)}). Generate one with the "
+                    "connections:write scope under Basic Information > App-Level Tokens.")
+    return None
+
+
 def check_slack(bot_token: str, app_token: str, ideas: str, public: str, people, *, web=None) -> list[Check]:
     """bot token, app token, both channels (exist, bot is in them), and which maintainers Slack knows."""
     out: list[Check] = []
