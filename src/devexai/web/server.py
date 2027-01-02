@@ -33,10 +33,13 @@ from .blog_routes import blog_get, tool_name
 from .get_routes import get_get
 from .people_routes import account_post, people_post, setup_post
 from .slack_routes import slack_get, slack_post
+from .theme import normalize_theme
 
 log = logging.getLogger(__name__)
 
 COOKIE = "devexai_session"
+THEME_COOKIE = "devexai_theme"
+THEME_SECONDS = 365 * 24 * 3600
 MAX_BODY = 64 * 1024
 ACTIONS = {"approve", "deny", "retry", "suggest", "built", "publish", "stop", "assign"}
 LOOPBACK_NAMES = ("127.0.0.1", "localhost", "[::1]")
@@ -83,6 +86,13 @@ def is_loopback(host: str) -> bool:
         return ipaddress.ip_address(host.strip("[]")).is_loopback
     except ValueError:
         return False
+
+
+def _safe_next(raw: str) -> str:
+    raw = raw.strip()
+    if raw.startswith("/") and not raw.startswith(("//", "/\\")) and not any(c in raw for c in "\r\n"):
+        return raw
+    return "/"
 
 
 class Dashboard(ThreadingHTTPServer):
@@ -190,21 +200,32 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(HTTPStatus.SEE_OTHER, headers={"Location": where, **(headers or {})})
 
     def _deny(self, status: int, why: str) -> None:
-        self._send(status, pages.message_page("Not allowed", why))
+        self._send(status, pages.message_page("Not allowed", why, theme=self._theme(), path=_safe_next(self.path)))
 
     def _cookie(self, sid: str, max_age: int = SESSION_SECONDS) -> dict[str, str]:
         secure = "; Secure" if self._is_https() else ""
         return {"Set-Cookie": f"{COOKIE}={sid}; Max-Age={max_age}; HttpOnly; SameSite=Strict; Path=/{secure}"}
 
+    def _theme_cookie(self, choice: str) -> dict[str, str]:
+        secure = "; Secure" if self._is_https() else ""
+        val = normalize_theme(choice)
+        return {"Set-Cookie": f"{THEME_COOKIE}={val}; Max-Age={THEME_SECONDS}; HttpOnly; SameSite=Strict; Path=/{secure}"}
+
     def _host_ok(self) -> bool:
         return self.headers.get("Host", "").lower() in self.server.origins
 
-    def _sid(self) -> str:
+    def _cookie_value(self, key: str) -> str:
         for part in self.headers.get("Cookie", "").split(";"):
             name, _, value = part.strip().partition("=")
-            if name == COOKIE:
+            if name == key:
                 return value
         return ""
+
+    def _sid(self) -> str:
+        return self._cookie_value(COOKIE)
+
+    def _theme(self) -> str:
+        return normalize_theme(self._cookie_value(THEME_COOKIE))
 
     def _session(self) -> tuple[Session, object] | None:
         """The signed-in session and its person, if they are still an active maintainer."""
@@ -252,7 +273,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._get()
         except Exception:
             log.exception("dashboard GET %s failed", self.path.split("?")[0])
-            self._send(500, pages.message_page("Error", "Something went wrong. The error is in the bot's log."))
+            self._send(500, pages.message_page("Error", "Something went wrong. The error is in the bot's log.",
+                                               theme=self._theme()))
 
     def _get(self) -> None:
         if not self._host_ok():
@@ -260,6 +282,8 @@ class _Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         query = dict(urllib.parse.parse_qsl(url.query))
         bot = self.server.bot
+        theme = self._theme()
+        cur_path = _safe_next(self.path)
         if url.path in ("/assets/logo.png", "/favicon.ico"):
             asset = "assets/logo/devexai-logo-256.png" if url.path.endswith(".png") else "assets/logo/devexai.ico"
             ctype = "image/png" if url.path.endswith(".png") else "image/x-icon"
@@ -274,9 +298,10 @@ class _Handler(BaseHTTPRequestHandler):
             if not hmac.compare_digest(query.get("token", "").encode(), token.encode()):
                 return self._deny(HTTPStatus.UNAUTHORIZED, "That setup link is wrong or from an earlier run.")
             admin = next(p for p in bot.store.people.list() if p.is_admin)
-            return self._send(HTTPStatus.OK, people_pages.setup_page(token, admin.name, email=admin.email or ""))
+            return self._send(HTTPStatus.OK,
+                              people_pages.setup_page(token, admin.name, email=admin.email or "", theme=theme))
         if url.path == "/login":
-            return self._send(HTTPStatus.OK, people_pages.login_page())
+            return self._send(HTTPStatus.OK, people_pages.login_page(theme=theme))
         if url.path == "/blog" or url.path.startswith("/blog/"):  # the blog is for everyone: no sign-in
             return blog_get(self, url.path, _SECURITY_HEADERS["Content-Security-Policy"])
         if url.path == "/get" or url.path.startswith("/get/"):  # the developer command: no sign-in either
@@ -319,7 +344,8 @@ class _Handler(BaseHTTPRequestHandler):
             try:
                 idea = bot.store.ideas.get(int(m.group(1)))
             except KeyError:
-                return self._send(HTTPStatus.NOT_FOUND, pages.message_page("Not found", "No such idea."))
+                return self._send(HTTPStatus.NOT_FOUND,
+                                  pages.message_page("Not found", "No such idea.", theme=theme, path=cur_path))
             audit = [{**a, "detail": unmention(a["detail"] or "", bot.store.meta)}
                      for a in bot.store.audit.for_idea(idea.id)]
             folder = bot.settings.builds_dir / str(idea.id)
@@ -328,9 +354,11 @@ class _Handler(BaseHTTPRequestHandler):
                                    tool=tool_name(idea, bot.settings.blog.dir))
             title = f"#{idea.id}"
         else:
-            return self._send(HTTPStatus.NOT_FOUND, pages.message_page("Not found", "No such page."))
+            return self._send(HTTPStatus.NOT_FOUND,
+                              pages.message_page("Not found", "No such page.", theme=theme, path=cur_path))
         self._send(HTTPStatus.OK, pages.layout(title, body, user=me.name, is_admin=me.is_admin,
-                                               csrf=sess.csrf, flash=flash, notices=self.server.notices))
+                                               csrf=sess.csrf, flash=flash, notices=self.server.notices,
+                                               theme=theme, path=cur_path))
 
     # POST
     def do_POST(self):
@@ -338,7 +366,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._post()
         except Exception:
             log.exception("dashboard POST %s failed", self.path)
-            self._send(500, pages.message_page("Error", "Something went wrong. The error is in the bot's log."))
+            self._send(500, pages.message_page("Error", "Something went wrong. The error is in the bot's log.",
+                                               theme=self._theme()))
 
     def _post(self) -> None:
         if not self._host_ok():
@@ -349,6 +378,8 @@ class _Handler(BaseHTTPRequestHandler):
         form = self._form()
         if form is None:
             return self._deny(HTTPStatus.BAD_REQUEST, "The form was too large.")
+        if path == "/theme":
+            return self._redirect(_safe_next(form.get("next", "/")), self._theme_cookie(form.get("theme", "dark")))
         if path == "/login":
             return self._login(form)
         if path == "/setup":
@@ -374,20 +405,22 @@ class _Handler(BaseHTTPRequestHandler):
             return self._action(sess, form)
         if path == "/project":
             return self._project(sess, me, form)
-        self._send(HTTPStatus.NOT_FOUND, pages.message_page("Not found", "No such action."))
+        self._send(HTTPStatus.NOT_FOUND, pages.message_page("Not found", "No such action.", theme=self._theme()))
 
     def _login(self, form: dict[str, str]) -> None:
         email, password = form.get("email", "").strip()[:254], form.get("password", "")[:200]
         who = self.client_address[0]
         addr_limit = not (self.server.web.public_url and is_loopback(who))
+        theme = self._theme()
         if self.server.throttle.blocked(who, email.lower(), address_limit=addr_limit):
             return self._send(HTTPStatus.TOO_MANY_REQUESTS,
-                              people_pages.login_page("Too many wrong passwords. Wait 15 minutes.", email))
+                              people_pages.login_page("Too many wrong passwords. Wait 15 minutes.", email, theme=theme))
         person = self.server.bot.store.people.check_login(email, password)
         if person is None:
             self.server.throttle.failed(who, email.lower(), address_limit=addr_limit)
             log.warning("dashboard: failed sign-in from %s", who)
-            return self._send(HTTPStatus.UNAUTHORIZED, people_pages.login_page("Wrong email or password.", email))
+            return self._send(HTTPStatus.UNAUTHORIZED,
+                              people_pages.login_page("Wrong email or password.", email, theme=theme))
         self.server.throttle.succeeded(who, email.lower())
         self.server.bot.store.audit.add(None, person.name, "signed_in", who)
         self.sign_in(person.name)
@@ -441,7 +474,8 @@ class _Handler(BaseHTTPRequestHandler):
             body = pages.projects_page(self.server.bot.store.projects.list(), csrf=sess.csrf,
                                        form_name=name, form_summary=summary, error=err)
             return self._send(HTTPStatus.BAD_REQUEST, pages.layout(
-                "Projects", body, user=me.name, is_admin=me.is_admin, csrf=sess.csrf, notices=self.server.notices))
+                "Projects", body, user=me.name, is_admin=me.is_admin, csrf=sess.csrf, notices=self.server.notices,
+                theme=self._theme(), path="/projects"))
         said = self.run_command(sess, f"/devex-projects {op} {name} {summary}".rstrip(), None)
         self.server.sessions.flash(sess, said)
         self._redirect("/projects")

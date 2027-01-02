@@ -1,0 +1,13 @@
+# Static verification journeys for DevExAI (runs from repo root with isolated test keystore).
+
+- id: devexai_static_01_pytest
+  project_id: devexai
+  name: "Static — DevExAI pytest suite (server, encrypted store, web, CLI, updater)"
+  journey: static
+  driver: static_cmd
+  tier: smoke
+  target_surface: host
+  timeout_sec: 180
+  component_tags: ["devexai", "pytest", "python"]
+  command: ".venv\\Scripts\\python.exe -m pytest -q"
+  visual_expectations: []

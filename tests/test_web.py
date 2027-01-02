@@ -304,3 +304,39 @@ def test_only_admins_delete_ideas(web):
     assert resp.status == 303 and resp.getheader("Location") == "/"
     assert web.bot.store.ideas.list() == [] and web.bot.store.audit.for_idea(idea.id) == []
     assert "Deleted" in c.request("GET", "/")[1]
+
+
+def test_manual_dark_light_theme_toggle_and_contrast_tokens(web):
+    from devexai.web import theme
+
+    assert "prefers-color-scheme" not in theme.CSS
+    assert "--primary:#1746b3;--on-primary:#ffffff;" in theme._LIGHT
+    assert "#4b8bff 0%" in theme._LIGHT and "#4b8bff 0%" in theme._DARK
+    assert "body.bare{min-height:100vh;display:grid;place-items:center;overflow-x:clip}" in theme.CSS
+
+    anon = Client(web)
+    assert 'data-theme="dark"' in anon.request("GET", "/login")[1]
+    assert 'data-theme="dark"' in anon.request("GET", "/blog")[1]
+    assert 'data-theme="dark"' in anon.request("GET", "/get")[1]
+
+    resp, _ = anon.request("POST", "/theme", {"theme": "light", "next": "/blog"})
+    assert resp.status == 303 and resp.getheader("Location") == "/blog"
+    assert "devexai_theme=light" in (resp.getheader("Set-Cookie") or "")
+    assert 'data-theme="light"' in anon.request("GET", "/blog")[1]
+    assert 'data-theme="light"' in anon.request("GET", "/get")[1]
+    assert 'data-theme="light"' in anon.request("GET", "/login")[1]
+
+    # Reject open redirects and coerce unknown theme values to dark (no Follow System mode).
+    resp, _ = anon.request("POST", "/theme", {"theme": "system", "next": "//evil.example/phish"})
+    assert resp.status == 303 and resp.getheader("Location") == "/"
+    assert "devexai_theme=dark" in (resp.getheader("Set-Cookie") or "")
+
+    alice = Client(web).login()
+    sid_cookie = alice.cookie
+    dash_resp, dash_html = alice.request("GET", "/projects")
+    assert 'data-theme="dark"' in dash_html and 'action="/theme"' in dash_html
+    assert "script-src" not in dash_resp.getheader("Content-Security-Policy")
+    t_resp, _ = alice.request("POST", "/theme", {"theme": "light", "next": "/projects"})
+    assert t_resp.status == 303 and t_resp.getheader("Location") == "/projects"
+    alice.cookie = f"{sid_cookie}; {alice.cookie}"
+    assert 'data-theme="light"' in alice.request("GET", "/projects")[1]

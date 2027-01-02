@@ -16,16 +16,16 @@ def _err(error: str) -> str:
     return f'<p class="err">{e(error)}</p>' if error else ""
 
 
-def login_page(error: str = "", email: str = "") -> str:
+def login_page(error: str = "", email: str = "", *, theme: str = "dark") -> str:
     return bare_page("Sign in", f"""<div class="narrow card"><h1>DevExAI sign in</h1>{_err(error)}
 <form method="post" action="/login"><label for="login-email">Email</label><input id="login-email" type="email"
  name="email" value="{e(email)}" autocomplete="username" required maxlength="254" autofocus>
 <label for="login-password">Password</label><input id="login-password" type="password"
  name="password" autocomplete="current-password" required maxlength="200"><button class="big">Sign in</button></form>
-<p class="muted">Forgot your password? Ask an admin to set a new one.</p></div>""")
+<p class="muted">Forgot your password? Ask an admin to set a new one.</p></div>""", theme=theme, path="/login")
 
 
-def setup_page(token: str, admin: str, error: str = "", email: str = "") -> str:
+def setup_page(token: str, admin: str, error: str = "", email: str = "", *, theme: str = "dark") -> str:
     return bare_page("Set up", f"""<div class="narrow card"><h1>Welcome to DevExAI</h1>
 <p>Create the admin account for <b>{e(admin)}</b>. You will use it to sign in from now on, and to add
 the other maintainers on the People page.</p>{_err(error)}
@@ -35,7 +35,7 @@ the other maintainers on the People page.</p>{_err(error)}
 <label for="setup-password">Password</label> (at least {MIN_PASSWORD} characters)
 <input id="setup-password" type="password" name="password" {_PW}>
 <label for="setup-password2">Password again</label><input id="setup-password2" type="password" name="password2" {_PW}>
-<button class="big">Create admin account</button></form></div>""")
+<button class="big">Create admin account</button></form></div>""", theme=theme, path=f"/setup?token={token}")
 
 
 def account_page(person: Person, csrf: str) -> str:

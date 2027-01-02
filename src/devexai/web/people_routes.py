@@ -33,7 +33,8 @@ def setup_post(h: _Handler, form: dict[str, str]) -> None:
             people.update(admin.name, email=email)
             people.set_password(admin.name, form.get("password", ""))
         except PeopleError as e:
-            return h._send(HTTPStatus.BAD_REQUEST, people_pages.setup_page(token, admin.name, str(e), email))
+            return h._send(HTTPStatus.BAD_REQUEST,
+                           people_pages.setup_page(token, admin.name, str(e), email, theme=h._theme()))
         server.setup_token = None
     server.bot.store.audit.add(None, admin.name, "setup", "admin account created")
     h.sign_in(admin.name, "Welcome! Connect Slack here, then add the other maintainers on the People page.", "/slack")
@@ -101,7 +102,8 @@ def people_post(h: _Handler, sess: Session, me: Person, form: dict[str, str]) ->
             body = people_pages.people_page(people.list(include_inactive=True), bot.store.ideas.all(),
                                             csrf=sess.csrf, me=me.name, form_values=fv, error=str(e))
             return h._send(HTTPStatus.BAD_REQUEST, pages.layout(
-                "People", body, user=me.name, is_admin=me.is_admin, csrf=sess.csrf, notices=h.server.notices))
+                "People", body, user=me.name, is_admin=me.is_admin, csrf=sess.csrf, notices=h.server.notices,
+                theme=h._theme(), path="/people"))
         sessions.flash(sess, str(e))
         return h._redirect("/people")
     bot.store.audit.add(None, me.name, f"people:{op}", name)

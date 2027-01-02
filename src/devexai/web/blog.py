@@ -21,17 +21,35 @@ from ..flow.post import read_meta
 from .blog_theme import BLOG_CSS
 from .clean import clean
 from .markdown import code_block, inline, split_front, to_html  # noqa: F401  (used by get_routes and tests)
-from .theme import CSS
+from .theme import CSS, normalize_theme
 
 NAME = re.compile(r"[0-9]{4,18}-[a-z0-9-]{1,60}\.html")  # post.filename(): idea number + ASCII slug
 OLD_NAME = re.compile(r"[0-9]{4,18}-[a-z0-9-]{1,60}\.md")  # posts from before they were HTML
 MAX_POST_BYTES = 512 * 1024
 MAX_POSTS = 500
-_INDEX_CACHE: dict[Path, tuple[tuple[tuple[str, int, int], ...], str]] = {}
+_INDEX_CACHE: dict[tuple[Path, str], tuple[tuple[tuple[str, int, int], ...], str]] = {}
 
-# Copy buttons. The page policy allows only this exact script (by its hash), so no inline handlers.
+# Copy and theme-toggle buttons. The page policy allows only this exact script (by its hash), so no inline handlers.
 SCRIPT = """
 document.addEventListener("click", function (e) {
+  var th = e.target.closest("[data-theme-toggle]");
+  if (th) {
+    var root = document.documentElement;
+    var next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+    root.setAttribute("data-theme", next);
+    var other = next === "dark" ? "light" : "dark";
+    th.textContent = other === "light" ? "Light" : "Dark";
+    th.setAttribute("aria-label", "Switch to " + other + " theme");
+    try {
+      fetch("/theme", {
+        method: "POST",
+        headers: {"Content-Type": "application/x-www-form-urlencoded"},
+        body: "theme=" + next,
+        credentials: "same-origin"
+      });
+    } catch (err) {}
+    return;
+  }
   var b = e.target.closest("[data-copy]");
   if (!b) return;
   var src = b.dataset.copy ? document.getElementById(b.dataset.copy) : b;
@@ -78,13 +96,18 @@ def _read(folder: Path, name: str) -> tuple[dict[str, str], str] | None:
     return facts, clean(html)
 
 
-def _page(title: str, body: str) -> str:
-    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
+def _page(title: str, body: str, *, theme: str = "dark") -> str:
+    cur = normalize_theme(theme)
+    other = "light" if cur == "dark" else "dark"
+    label = "Light" if other == "light" else "Dark"
+    return (f'<!doctype html><html lang="en" data-theme="{escape(cur)}"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(title)} - DevExAI</title>'
             f'<link rel="icon" href="/favicon.ico"><link rel="icon" type="image/png" href="/assets/logo.png">'
             f'<style>{CSS}{BLOG_CSS}</style></head><body><header><a class="brand" href="/blog">'
             f'<img class="mark" src="/assets/logo.png" alt="" width="30" height="30">DevExAI blog</a><span class="grow"></span><nav><a href="/blog">All posts</a>'
-            f'<a href="/get">Get DevExAI</a><a href="/">Dashboard</a></nav></header><main>{body}</main>'
+            f'<a href="/get">Get DevExAI</a><a href="/">Dashboard</a></nav>'
+            f'<button type="button" class="tonal theme-btn" data-theme-toggle aria-label="Switch to {other} theme">{label}</button>'
+            f'</header><main>{body}</main>'
             f'<script>{SCRIPT}</script></body></html>')
 
 
@@ -93,7 +116,8 @@ def hero(eyebrow: str, title_html: str, rest: str = "") -> str:
             f'<h1>{title_html}</h1>{rest}</section>')
 
 
-def index_page(folder: Path) -> str:
+def index_page(folder: Path, *, theme: str = "dark") -> str:
+    cur = normalize_theme(theme)
     resolved = folder.resolve()
     entries: list[tuple[str, int, int]] = []
     if resolved.is_dir():
@@ -107,7 +131,8 @@ def index_page(folder: Path) -> str:
                 if len(entries) >= MAX_POSTS:
                     break
     sig = tuple(entries)
-    cached = _INDEX_CACHE.get(resolved)
+    cache_key = (resolved, cur)
+    cached = _INDEX_CACHE.get(cache_key)
     if cached is not None and cached[0] == sig:
         return cached[1]
     cards = []
@@ -125,8 +150,8 @@ def index_page(folder: Path) -> str:
             'maintainer releases the tool.</p></div>')
     lede = ('<p class="lede">Tools built from colleagues\' ideas, reviewed by a maintainer and ready to '
             'install with one command.</p>')
-    html = _page("Blog", hero("DevExAI blog", "Published tools", lede) + body)
-    _INDEX_CACHE[resolved] = (sig, html)
+    html = _page("Blog", hero("DevExAI blog", "Published tools", lede) + body, theme=cur)
+    _INDEX_CACHE[cache_key] = (sig, html)
     return html
 
 
@@ -212,7 +237,7 @@ def _files_panels(slug: str, base: str, zip_url: str, files: dict[str, str], ids
 
 
 def post_page(folder: Path, name: str, files: dict[str, str] | None = None, origin: str = "",
-              steps: str | None = None) -> str | None:
+              steps: str | None = None, *, theme: str = "dark") -> str | None:
     """The post as a page, or None when there is no such post. `files`: the published tool's files, if any.
 
     `steps`: None when `devexai install` can install the tool; otherwise it is set up by hand and these are
@@ -235,7 +260,7 @@ def post_page(folder: Path, name: str, files: dict[str, str] | None = None, orig
     ids = count(1)
     if not files:
         page = hero("DevExAI blog", heading, byline + rest) + f'<div class="layout single"><div class="post">{html}</div></div>'
-        return _page(title, page)
+        return _page(title, page, theme=theme)
     slug, base = tool_slug(name), f"/blog/{name}"
     _, html = _section(html, "files")  # the Files panel below replaces the list
     note, html = _section(html, "install")
@@ -245,4 +270,4 @@ def post_page(folder: Path, name: str, files: dict[str, str] | None = None, orig
     side = _manual_panel(slug, zip_url, steps, note, ids) if by_hand else _install_panel(slug, origin, note, ids)
     main = f'<div class="post">{html}</div>' + _files_panels(slug, base, zip_url, files, ids, by_hand)
     return _page(title, hero("DevExAI blog", heading, byline + rest + links)
-                 + f'<div class="layout"><div>{main}</div><aside class="side">{side}</aside></div>')
+                 + f'<div class="layout"><div>{main}</div><aside class="side">{side}</aside></div>', theme=theme)

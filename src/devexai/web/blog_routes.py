@@ -91,9 +91,10 @@ def zip_bytes(files: dict[str, str]) -> bytes:
 
 def blog_get(h: _Handler, path: str, base_csp: str) -> None:
     folder = h.server.bot.settings.blog.dir
-    html = {"Content-Security-Policy": f"{base_csp}; script-src {blog.SCRIPT_HASH}"}
+    theme = h._theme()
+    html = {"Content-Security-Policy": f"{base_csp}; connect-src 'self'; script-src {blog.SCRIPT_HASH}"}
     if path in ("/blog", "/blog/"):
-        return h._send(HTTPStatus.OK, blog.index_page(folder), html)
+        return h._send(HTTPStatus.OK, blog.index_page(folder, theme=theme), html)
     if path == "/blog/tools.json":
         return h._send_bytes(HTTPStatus.OK, json.dumps({"tools": tool_list(h)}).encode(), "application/json", {})
     if path == "/blog/devex.py":  # the old install script: the developer command replaced it
@@ -105,7 +106,8 @@ def blog_get(h: _Handler, path: str, base_csp: str) -> None:
     if m and not m.group(2):
         idea = published_idea(h, name)
         files = file_map(idea.build) if idea else {}
-        page = blog.post_page(folder, name, files, h.server.base_url, by_hand_steps(idea, files) if files else None)
+        page = blog.post_page(folder, name, files, h.server.base_url,
+                              by_hand_steps(idea, files) if files else None, theme=theme)
         if page:
             return h._send(HTTPStatus.OK, page, html)
     elif m and (files := published_files(h, name)):
@@ -117,4 +119,4 @@ def blog_get(h: _Handler, path: str, base_csp: str) -> None:
             filename = want.rsplit("/", 1)[-1]  # builder file names are [A-Za-z0-9._-] only
             return h._send_bytes(HTTPStatus.OK, files[want].encode("utf-8"), "text/plain; charset=utf-8",
                                  {"Content-Disposition": f'attachment; filename="{filename}"'})
-    h._send(HTTPStatus.NOT_FOUND, pages.message_page("Not found", "No such post or file."))
+    h._send(HTTPStatus.NOT_FOUND, pages.message_page("Not found", "No such post or file.", theme=theme, path=path))

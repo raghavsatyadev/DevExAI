@@ -2,7 +2,7 @@
 
 A hero surface per page (48 px corners, a slow cookie shape), posts as cards whose corners morph on hover,
 display-size titles, a reading column for the post and an install panel beside it on wide screens.
-Colours only through the dashboard's role variables, so light and dark both follow the device.
+Colours only through the dashboard's role variables, so light and dark both follow the chosen theme.
 """
 
 BLOG_CSS = """

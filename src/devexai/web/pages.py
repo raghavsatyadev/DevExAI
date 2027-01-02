@@ -12,7 +12,7 @@ from ..flow.pipeline import approve_token
 from ..plan.planner import FREE
 from ..stages import LABELS, TERMINAL, WAITING_ON_MAINTAINER, Stage
 from ..store import Idea, Project
-from .theme import CSS
+from .theme import CSS, normalize_theme
 
 _URL = re.compile(r"https?://[^\s<>\"']+")
 
@@ -54,20 +54,32 @@ def _hidden(csrf: str, **fields: Any) -> str:
     return "".join(f'<input type="hidden" name="{e(k)}" value="{e(v)}">' for k, v in items.items())
 
 
+def theme_toggle(theme: str = "dark", path: str = "/", *, bare: bool = False) -> str:
+    cur = normalize_theme(theme)
+    other = "light" if cur == "dark" else "dark"
+    label = "Light" if other == "light" else "Dark"
+    cls = ' class="bare-theme"' if bare else ""
+    return (f'<form{cls} method="post" action="/theme">'
+            f'<input type="hidden" name="theme" value="{other}">'
+            f'<input type="hidden" name="next" value="{e(path)}">'
+            f'<button class="tonal theme-btn" aria-label="Switch to {other} theme">{label}</button></form>')
+
+
 def layout(title: str, body: str, *, user: str, is_admin: bool, csrf: str, flash: str = "",
-           notices: list[str] = ()) -> str:
+           notices: list[str] = (), theme: str = "dark", path: str = "/") -> str:
+    cur = normalize_theme(theme)
     note = "".join(f'<div class="flash warn" role="status">{e(n)}</div>' for n in notices)
     note += f'<div class="flash" role="status">{e(flash)}</div>' if flash else ""
     links = (*_NAV, ("/people", "People"), ("/slack", "Slack")) if is_admin else _NAV
     nav = "".join(f'<a href="{h}"{" aria-current=page" if t == title else ""}>{t}</a>' for h, t in links)
     me = " aria-current=page" if title == "Account" else ""
-    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+    return f"""<!doctype html><html lang="en" data-theme="{e(cur)}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{e(title)} - DevExAI</title>
 <link rel="icon" href="/favicon.ico"><link rel="icon" type="image/png" href="/assets/logo.png">
 <style>{CSS}</style></head><body><header>
 <a class="brand" href="/"><img class="mark" src="/assets/logo.png" alt="" width="30" height="30">DevExAI</a><nav>{nav}</nav>
 <span class="grow"></span><span class="who">Signed in as <a href="/account"{me}>{e(user)}{" (admin)" if is_admin else ""}</a></span>
-<form method="post" action="/logout">{_hidden(csrf)}<button class="text">Sign out</button></form>
+{theme_toggle(cur, path)}<form method="post" action="/logout">{_hidden(csrf)}<button class="text">Sign out</button></form>
 </header><main>{note}{body}</main></body></html>"""
 
 
@@ -287,15 +299,16 @@ def projects_page(projects: list[Project], *, csrf: str, form_name: str = "", fo
             f"maxlength='1000'><button>Save</button></form>")
 
 
-def bare_page(title: str, body: str) -> str:
+def bare_page(title: str, body: str, *, theme: str = "dark", path: str = "/") -> str:
     """A page without the signed-in header: sign-in, setup and errors."""
-    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
+    cur = normalize_theme(theme)
+    return (f'<!doctype html><html lang="en" data-theme="{e(cur)}"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1"><title>{e(title)} - DevExAI</title>'
             f'<link rel="icon" href="/favicon.ico"><link rel="icon" type="image/png" href="/assets/logo.png">'
             f'<style>{CSS}</style></head><body class="bare"><div class="hero" aria-hidden="true"></div>'
-            f'<main>{body}</main></body></html>')
+            f'{theme_toggle(cur, path, bare=True)}<main>{body}</main></body></html>')
 
 
-def message_page(title: str, text: str) -> str:
+def message_page(title: str, text: str, *, theme: str = "dark", path: str = "/") -> str:
     return bare_page(title, f'<div class="narrow card"><h1>{e(title)}</h1><p>{e(text)}</p>'
-                           f'<p><a href="/">Back to DevExAI</a></p></div>')
+                            f'<p><a href="/">Back to DevExAI</a></p></div>', theme=theme, path=path)

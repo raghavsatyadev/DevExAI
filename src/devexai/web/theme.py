@@ -20,11 +20,18 @@ def _cookie(lobes: int = 9, depth: float = 0.07, steps: int = 144) -> str:
 
 
 COOKIE = _cookie()
+THEMES = ("dark", "light")
+
+
+def normalize_theme(raw: str | None) -> str:
+    """Coerce any cookie/form value to 'light' or 'dark' (defaulting to 'dark'; no Follow System mode)."""
+    return "light" if raw == "light" else "dark"
+
 
 _LIGHT = """
---energy-grad:linear-gradient(135deg,#2b6bff 0%,#5c9eff 58%,#77c6fe 100%);
+--energy-grad:linear-gradient(135deg,#4b8bff 0%,#5c9eff 58%,#77c6fe 100%);
 --on-energy:#07130d;
---primary:#1746b3;--on-primary:#07130d;--primary-container:rgba(43,107,255,.11);--on-primary-container:#12368e;
+--primary:#1746b3;--on-primary:#ffffff;--primary-container:rgba(43,107,255,.11);--on-primary-container:#12368e;
 --primary-rim:rgba(43,107,255,.32);
 --secondary:#4a5568;--secondary-container:rgba(43,107,255,.10);--on-secondary-container:#12368e;
 --tertiary:#b45309;--tertiary-container:rgba(245,158,11,.13);--on-tertiary-container:#78350f;--tertiary-rim:rgba(245,158,11,.36);
@@ -38,7 +45,7 @@ _LIGHT = """
 --shadow:0 1px 2px rgba(10,20,40,.05),0 12px 28px -14px rgba(10,20,40,.10),var(--glass-rim)"""
 
 _DARK = """
---energy-grad:linear-gradient(135deg,#2b6bff 0%,#5c9eff 58%,#77c6fe 100%);
+--energy-grad:linear-gradient(135deg,#4b8bff 0%,#5c9eff 58%,#77c6fe 100%);
 --on-energy:#07130d;
 --primary:#92beff;--on-primary:#07130d;--primary-container:rgba(43,107,255,.20);--on-primary-container:#cfe2ff;
 --primary-rim:rgba(119,198,254,.34);
@@ -54,12 +61,12 @@ _DARK = """
 --shadow:0 2px 10px rgba(0,0,0,.45),0 18px 40px -16px rgba(0,0,0,.78),var(--glass-rim)"""
 
 _TOKENS = f"""
-:root{{color-scheme:dark light;{_DARK};
+:root{{color-scheme:dark;{_DARK};
 --fast-spatial:320ms cubic-bezier(.38,1.21,.22,1);--default-spatial:460ms cubic-bezier(.38,1.21,.22,1);
 --fast-effects:150ms cubic-bezier(.31,.94,.34,1);--default-effects:200ms cubic-bezier(.34,.8,.34,1);
 --font:"Google Sans Flex","Google Sans Text","Google Sans","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
 --mono:"Google Sans Code","Roboto Mono","Cascadia Mono",Consolas,ui-monospace,monospace}}
-@media (prefers-color-scheme:light){{:root{{{_LIGHT}}}}}
+:root[data-theme="light"]{{color-scheme:light;{_LIGHT}}}
 """
 
 _BASE = """
@@ -118,6 +125,7 @@ button.danger,summary.btn.danger{background:var(--error-container);color:var(--o
 border-color:var(--error-rim);box-shadow:none}
 button.danger.strong{background:linear-gradient(135deg,#f43f5e,#fb7185);color:#07130d;border-color:transparent}
 button.text{background:transparent;color:var(--primary);border-color:transparent;box-shadow:none;padding:10px 14px}
+button.theme-btn{min-height:38px;padding:8px 16px;font-size:13.5px}
 button.big{min-height:54px;width:100%;font-size:16px;border-radius:999px}
 summary.btn{list-style:none;user-select:none}summary.btn::-webkit-details-marker{display:none}
 details.confirm{display:inline-block}
@@ -179,8 +187,9 @@ background:var(--surface-low);border:1px solid var(--outline-variant);border-rad
 """
 
 _HERO = """
-body.bare{min-height:100vh;display:grid;place-items:center;overflow-x:hidden}
+body.bare{min-height:100vh;display:grid;place-items:center;overflow-x:clip}
 body.bare main{position:relative;width:100%}
+.bare-theme{position:fixed;top:14px;right:18px;z-index:5;margin:0}
 .hero{position:fixed;width:min(90vmin,760px);aspect-ratio:1;right:-18vmin;top:-22vmin;z-index:-1;
 background:radial-gradient(circle,var(--glow-a) 0%,var(--glow-b) 45%,transparent 72%);filter:blur(28px);opacity:.95}
 .narrow{max-width:440px;margin:40px auto}
@@ -190,6 +199,7 @@ border-radius:30px;padding:32px;box-shadow:var(--shadow)}
 @keyframes pop{from{opacity:0;transform:scale(.98)}to{opacity:1;transform:none}}
 @media (max-width:760px){main{padding:16px}table{display:block;overflow-x:auto}h1{font-size:26px;line-height:32px}
 header{border-radius:24px;margin:8px 12px 0}}
+@media (pointer:coarse){button.theme-btn{min-height:44px;min-width:44px}}
 @media (prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition-duration:1ms!important}
 button:active,summary.btn:active{transform:none}}
 """

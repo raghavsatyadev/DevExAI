@@ -6,8 +6,8 @@ from .repos import AuditLog, Idea, IdeaRepo, Meta, Project, ProjectRepo
 class Store:
     """All persistence behind one object."""
 
-    def __init__(self, path):
-        self.db = Database(path)
+    def __init__(self, path, *, key: bytes | None = None):
+        self.db = Database(path, key=key)
         self.ideas = IdeaRepo(self.db)
         self.audit = AuditLog(self.db)
         self.projects = ProjectRepo(self.db)

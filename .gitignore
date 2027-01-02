@@ -22,6 +22,9 @@ desktop.ini
 .env.*
 !.env.example
 data/
+*.db
+*.db.dpapi
+*.db.lock
 .venv/
 .pytest_cache/
 /settings.toml

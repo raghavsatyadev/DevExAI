@@ -135,7 +135,7 @@ def install_sh(origin: str, *, has_ca: bool = False) -> str:
     return template.replace("@SERVER@", shlex.quote(origin))
 
 
-def get_page(origin: str, web: WebSettings) -> str:
+def get_page(origin: str, web: WebSettings, *, theme: str = "dark") -> str:
     ids = iter(range(1, 1000))
     info = version_info()["files"]
     pem = authority_pem(web)
@@ -165,18 +165,18 @@ def get_page(origin: str, web: WebSettings) -> str:
             + f'<div class="layout single"><div><div class="panel"><h2>Windows</h2>{win}</div>'
             f'<div class="panel"><h2>Linux</h2>{nix or "<p class=muted>Use devexai.pyz below.</p>"}</div>'
             f'<div class="panel"><h2>macOS, or any computer with Python</h2>{pyz}{fp}</div></div></div>')
-    return blog._page("Get DevExAI", body)
+    return blog._page("Get DevExAI", body, theme=theme)
 
 
 def get_get(h: _Handler, path: str, base_csp: str) -> None:
-    web, origin = h.server.web, h.server.base_url
+    web, origin, theme = h.server.web, h.server.base_url, h._theme()
 
     def attach(name: str) -> dict[str, str]:
         return {"Content-Disposition": f'attachment; filename="{name}"'}
 
     if path in ("/get", "/get/"):
-        html = {"Content-Security-Policy": f"{base_csp}; script-src {blog.SCRIPT_HASH}"}
-        return h._send(HTTPStatus.OK, get_page(origin, web), html)
+        html = {"Content-Security-Policy": f"{base_csp}; connect-src 'self'; script-src {blog.SCRIPT_HASH}"}
+        return h._send(HTTPStatus.OK, get_page(origin, web, theme=theme), html)
     if path == "/get/version.json":
         return h._send_bytes(HTTPStatus.OK, json.dumps(version_info()).encode(), "application/json", {})
     if path == "/get/ca.pem" and (pem := authority_pem(web)):
@@ -190,4 +190,5 @@ def get_get(h: _Handler, path: str, base_csp: str) -> None:
     name = path.removeprefix("/get/")
     if name in FILES.values() and (file := user_file(name)).is_file():
         return h._send_bytes(HTTPStatus.OK, file.read_bytes(), "application/octet-stream", attach(name))
-    h._send(HTTPStatus.NOT_FOUND, pages.message_page("Not found", "No such download on this server."))
+    h._send(HTTPStatus.NOT_FOUND,
+            pages.message_page("Not found", "No such download on this server.", theme=theme, path=path))
