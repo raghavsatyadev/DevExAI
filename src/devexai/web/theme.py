@@ -88,7 +88,8 @@ h3{font-size:16px;font-weight:600;margin:18px 0 6px}
 b{font-weight:600}
 .muted{color:var(--on-surface-variant)}
 .late,.err{color:var(--error);font-weight:700}
-:focus-visible{outline:2px solid var(--primary);outline-offset:2px;border-radius:12px}
+:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+a:focus-visible{border-radius:6px}
 """
 
 _BAR = """
@@ -131,12 +132,12 @@ summary.btn{list-style:none;user-select:none}summary.btn::-webkit-details-marker
 details.confirm{display:inline-block}
 details.confirm[open] summary.btn{background:var(--surface-highest);color:var(--on-surface);border-color:var(--outline)}
 details.confirm form{display:flex;gap:8px;align-items:center;margin-top:8px;animation:pop var(--default-effects)}
-input[type=text],input[type=email],input[type=password],select{font:400 15px var(--font);width:100%;
+input[type=text],input[type=email],input[type=password],input[type=search],select,textarea{font:400 15px var(--font);width:100%;
 min-height:46px;padding:10px 16px;margin:6px 0 14px;color:var(--on-surface);background:var(--surface-lowest);
 border:1px solid var(--outline);border-radius:16px;transition:border-color var(--fast-effects),box-shadow var(--fast-effects)}
 select{width:auto;min-width:160px}select.wide{width:100%}
-input:hover,select:hover{border-color:var(--primary-rim)}
-input:focus,select:focus{outline:0;border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-container)}
+input:hover,select:hover,textarea:hover{border-color:var(--primary-rim)}
+input:not([type=checkbox]):not([type=radio]):is(:focus,:focus-visible),select:is(:focus,:focus-visible),textarea:is(:focus,:focus-visible){outline:none;border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-container)}
 input:user-invalid{border-color:var(--error);box-shadow:0 0 0 2px var(--error-container)}
 form b,form label{display:inline-block;margin:4px 6px 0 0;font-size:13px;font-weight:600;letter-spacing:.02em;color:var(--on-surface-variant)}
 """
